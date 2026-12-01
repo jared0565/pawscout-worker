@@ -20,7 +20,7 @@ describe('validateCjKey', () => {
   });
 });
 
-import { CjClient, looksLikeCjSku, diagOrderId } from '../src/cj';
+import { CjClient, looksLikeCjSku, diagOrderId, cjKeyAccountId } from '../src/cj';
 
 function clientWith(responder: (url: string) => unknown): { client: CjClient; urls: string[] } {
   const urls: string[] = [];
@@ -419,6 +419,36 @@ describe('CjClient.getOrderDetailRaw', () => {
     }) as typeof fetch);
     expect(await cj.getOrderDetailRaw('SD2610081831150667400')).toEqual(raw);
     expect(calls[0]).toContain('/shopping/order/getOrderDetail?orderId=SD2610081831150667400');
+  });
+});
+
+describe('cjKeyAccountId', () => {
+  it('answers the account part of a CJ key and never any part of the secret', () => {
+    expect(cjKeyAccountId('CJ1234567@api@0123456789abcdef')).toBe('CJ1234567');
+    expect(cjKeyAccountId(' CJ1234567@api@0123456789abcdef ')).toBe('CJ1234567');
+    // An older key carries the account email in front of the marker.
+    expect(cjKeyAccountId('CJowner@example.com@api@0123456789abcdef')).toBe('CJowner@example.com');
+  });
+
+  it('answers nothing for a key without the marker, so a bare secret is never echoed', () => {
+    for (const bad of ['0123456789abcdef', '', '@api@0123456789abcdef', 'CJ 12 34@api@x', 'x'.repeat(90) + '@api@y']) {
+      expect(cjKeyAccountId(bad)).toBeNull();
+    }
+  });
+});
+
+describe('CjClient.getAccountIdentity', () => {
+  it('reads the account name and email from CJ settings and leaves out openId (the webhook signing secret)', async () => {
+    const { client, urls } = clientWith(() => ({ openId: 424242, openName: 'Test Owner', openEmail: 'owner@example.com', root: 'GENERAL' }));
+    const got = await client.getAccountIdentity();
+    expect(got).toEqual({ name: 'Test Owner', email: 'owner@example.com' });
+    expect(JSON.stringify(got)).not.toContain('424242');
+    expect(urls[0]).toContain('/setting/get');
+  });
+
+  it('answers empty strings when CJ sends no account fields', async () => {
+    const { client } = clientWith(() => null);
+    expect(await client.getAccountIdentity()).toEqual({ name: '', email: '' });
   });
 });
 

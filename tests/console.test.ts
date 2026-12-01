@@ -33,6 +33,17 @@ describe('consolePage', () => {
     expect(scripts).toContain('Dead product links found');
   });
 
+  // 2026-12-01: the owner could not tell which CJ login holds an order, so the
+  // orders card names the account the stored key belongs to.
+  it('orders card has a read-only "Which CJ account" check wired to /cj-account', async () => {
+    const html = await consolePage('test-api-key').text();
+    expect(html).toContain('id="cjacctbtn"');
+    expect(html).toContain('Which CJ account');
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    expect(scripts).toContain('whichCjAccount');
+    expect(scripts).toContain("api('/cj-account',{})");
+  });
+
   // 2026-09-19: orders card surfaces webhook subscription health, a re-check
   // button, and a per-order event timeline.
   it('orders card surfaces order-events webhook status, a recheck button, and per-order timelines', async () => {

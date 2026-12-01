@@ -875,6 +875,23 @@ async function verifyCjOrders(){
   }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }
   finally{ b.disabled=false; }
 }
+// Which CJ login holds the supplier orders: the account part of the stored
+// key (never the secret), plus the name and email CJ reports for it.
+async function whichCjAccount(){
+  var b=el('cjacctbtn'); b.disabled=true;
+  setMsg('ordmsg','Asking which CJ account the stored key belongs to (read-only)…','muted');
+  try{
+    var r=await api('/cj-account',{});
+    if(!r.ok){ setMsg('ordmsg','CJ account check failed: '+(r.error||'unknown'),'no'); return; }
+    var parts=[];
+    parts.push(r.keyAccountId?('user id '+r.keyAccountId):'the stored key does not show a user id');
+    if(r.account&&r.account.name) parts.push('name '+r.account.name);
+    if(r.account&&r.account.email) parts.push('email '+r.account.email);
+    if(r.accountError) parts.push('CJ did not give the account details ('+r.accountError+')');
+    setMsg('ordmsg','Supplier orders are in the CJ account with '+parts.join(', ')+'. Log in to CJ with that account to see and pay them.',(r.keyAccountId||(r.account&&r.account.email))?'ok':'no');
+  }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }
+  finally{ b.disabled=false; }
+}
 // The "Order events" webhook status line (id="hookline") and its recheck
 // button (id="hookbtn") are static markup in the ops card
 // (src/console/views/ops.ts), right after the Fulfilment mode line. The

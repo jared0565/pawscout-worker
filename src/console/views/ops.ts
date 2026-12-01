@@ -16,6 +16,7 @@ export const opsView = `  <section class="card">
       <button class="ghost" onclick="setMode('pawscout')">PawScout auto</button>
       <button class="ghost" id="createonlybtn" onclick="toggleCreateOnly()">Create-only: …</button>
       <button class="ghost" id="cjdiagbtn" onclick="verifyCjOrders()">Verify CJ order API</button>
+      <button class="ghost" id="cjacctbtn" onclick="whichCjAccount()">Which CJ account</button>
       <button class="ghost" id="runbtn" onclick="runFulfilNow()">Run fulfilment now</button>
       <button class="ghost" id="ordbtn" onclick="loadOrders()">Refresh</button>
     </div>
