@@ -36,7 +36,7 @@ import { hashBuyerEmail } from './affiliate-attribution';
 import { buildVoucherInviteWithCode } from './inbox/partnership';
 import { renderReplyHtml } from './inbox/draft';
 import { consolePage } from './console/page';
-import { validateCjKey, CjClient, CjTokenManager, cjFetchFromEnv, chooseOrigin, diagOrderId, type CjDetail } from './cj';
+import { validateCjKey, CjClient, CjTokenManager, cjFetchFromEnv, chooseOrigin, diagOrderId, cjKeyAccountId, type CjDetail } from './cj';
 import { startInquiryImport, inquiryImportStatus, isStaleImporting, refreshSourcingDraft } from './sourcing/inquiry-import';
 import { inquiryDestination } from './sourcing/destination';
 import { supplierSearchForThread } from './sourcing/console-search';
@@ -1754,6 +1754,27 @@ app.post('/api/cj-order-diag', async (c) => {
   } catch (e) {
     return c.json({ ok: false, error: `CJ order API: ${e instanceof Error ? e.message : String(e)}` }, 200);
   }
+});
+// Read-only: which CJ account the stored key belongs to, so the owner can tell
+// which CJ login holds the supplier orders. Answers the account part of the
+// key (never the secret) and, when CJ gives them, the account name and email.
+// The two are read apart: the key part still answers when CJ does not.
+app.post('/api/cj-account', async (c) => {
+  const s = await shopOf(c); if (typeof s !== 'string') return s;
+  const store = new TenantStore(c.env.DB, s);
+  const cred = await store.getSupplierCredential('cj');
+  if (!cred) return c.json({ ok: false, error: 'CJ not connected' }, 400);
+  const tenant = await store.getTenant();
+  if (!tenant?.dek_wrapped) return c.json({ ok: false, error: 'Tenant not installed' }, 400);
+  const vault = await Vault.fromMasterKey(c.env.PAWSCOUT_MASTER_KEY);
+  const keyAccountId = cjKeyAccountId(await vault.open(tenant.dek_wrapped, cred.api_key_enc));
+  const f = cjFetchFromEnv(c.env);
+  const cj = new CjClient(() => new CjTokenManager(store, vault, f).getToken(), f);
+  let account: { name: string; email: string } | null = null;
+  let accountError: string | null = null;
+  try { account = await cj.getAccountIdentity(); }
+  catch (e) { accountError = e instanceof Error ? e.message : String(e); }
+  return c.json({ ok: true, keyAccountId, account, accountError });
 });
 // Read-only freight quote: what CJ actually charges to ship ONE unit of a
 // product to a destination country, cheapest line first. Resolves a

@@ -700,6 +700,27 @@ export class CjClient {
   async getOrderList(pageSize = 5): Promise<unknown> {
     return this.get('/shopping/order/list', { pageNum: '1', pageSize: String(pageSize) });
   }
+
+  /** Read-only: the name and email of the CJ account this key belongs to, so
+   *  the owner can tell which CJ login holds the orders. CJ's settings answer
+   *  also carries openId, which signs CJ's webhooks: it is never passed on. */
+  async getAccountIdentity(): Promise<{ name: string; email: string }> {
+    const d = (await this.get('/setting/get', {})) as Record<string, unknown> | null;
+    const text = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, 200) : '');
+    return { name: text(d?.openName), email: text(d?.openEmail) };
+  }
+}
+
+/** The account part of a CJ API key: what stands in front of "@api@" (the CJ
+ *  user id, or the account email on an older key). The secret after the
+ *  marker is never returned, and a key without the marker answers nothing, so
+ *  a bare secret cannot be echoed back. */
+export function cjKeyAccountId(apiKey: string): string | null {
+  const key = apiKey.trim();
+  const at = key.indexOf('@api@');
+  if (at <= 0) return null;
+  const head = key.slice(0, at);
+  return /^[A-Za-z0-9._@+-]{1,80}$/.test(head) ? head : null;
 }
 
 /** The order id the read-only order diagnostic was asked about: none means
