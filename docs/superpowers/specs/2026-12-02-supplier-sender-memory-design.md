@@ -112,3 +112,24 @@ the classifier files as `supplier`.
 - To check while building: Allen's register row shows `message_count: 1`
   after four inbound messages. Find out whether that is a counting bug; it
   does not block this design.
+
+## Found while building (2026-12-02)
+
+- **Step 4 needed no code.** Before drafting, the sweep moves a thread the
+  reader says is from a supplier out of the partnership, affiliate and other
+  lanes and into the supplier lane (`src/inbox/sweep.ts`,
+  `SUPPLIER_REROUTE_FROM`). Steps 1 to 3 therefore cover sales@ supplier mail
+  as well. A lane that already names a customer need keeps its agent, as the
+  owner ruled on 2026-09-28.
+- **`message_count` is not a counting bug.** `mergeSupplier` keeps the
+  LARGEST inbound count seen on any one thread
+  (`Math.max(existing, inboundCount)`, and `MAX(...)` in the upsert). It does
+  not add up the counts across threads. Allen wrote four threads with one
+  message each, so the row reads 1. The number means "most messages on one
+  thread", not "messages from this address". Nothing reads it for a decision;
+  the console only displays it. Left as it is; whether it should be a total
+  across threads is open.
+- **Step 5 went further than designed.** The console `supplier_ack` FIRST
+  touch also asks only what is not on file: the link question, the
+  dropshipping question, or neither. With nothing on file the text is
+  unchanged.

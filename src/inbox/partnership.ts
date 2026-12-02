@@ -497,8 +497,18 @@ const SUPPLIER_ACK_CLOSE = `We keep supplier details on file for reference.
 Best Regards,
 Active Paw Sourcing Team`;
 
-function supplierAckBody(filesHeld: boolean): string {
-  return `${SUPPLIER_ACK_OPENER}\n\n${filesHeld ? '' : SUPPLIER_ACK_INVITE}${SUPPLIER_ACK_ASKS}\n\n${SUPPLIER_ACK_CLOSE}`;
+// Design 2026-12-02 (supplier sender memory): only the question still open is
+// asked. With both open the text is the long-standing SUPPLIER_ACK_ASKS.
+const SUPPLIER_ACK_LINK_ONLY = 'If you have a website or an Alibaba or other online store, please send us the link for our reference.';
+const SUPPLIER_ACK_DROPSHIP_ONLY = 'Please let us know whether you offer dropshipping, that is, sending single orders directly to our customers.';
+
+function supplierAckBody(filesHeld: boolean, linkOnFile = false, dropshipKnown = false): string {
+  const asks = !linkOnFile && !dropshipKnown ? SUPPLIER_ACK_ASKS
+    : !linkOnFile ? SUPPLIER_ACK_LINK_ONLY
+    : !dropshipKnown ? SUPPLIER_ACK_DROPSHIP_ONLY
+    : '';
+  const middle = `${filesHeld ? '' : SUPPLIER_ACK_INVITE}${asks}`.trim();
+  return `${SUPPLIER_ACK_OPENER}\n\n${middle ? `${middle}\n\n` : ''}${SUPPLIER_ACK_CLOSE}`;
 }
 
 // For messages that probe our goals/strategy/performance rather than pitch a
@@ -743,8 +753,8 @@ export function buildSignupInvite(
   return applySalutation(body, name);
 }
 export function buildServiceProveFirst(name: string | null): string { return applySalutation(SERVICE_PROVE_FIRST_BODY, name); }
-export function buildSupplierAck(name: string | null, opts: { filesHeld?: boolean } = {}): string {
-  return applySalutation(supplierAckBody(opts.filesHeld === true), name);
+export function buildSupplierAck(name: string | null, opts: { filesHeld?: boolean; linkOnFile?: boolean; dropshipKnown?: boolean } = {}): string {
+  return applySalutation(supplierAckBody(opts.filesHeld === true, opts.linkOnFile === true, opts.dropshipKnown === true), name);
 }
 export function buildAccessDecline(name: string | null): string { return applySalutation(ACCESS_DECLINE_BODY, name); }
 export function buildOperationsDecline(name: string | null): string { return applySalutation(OPERATIONS_DECLINE_BODY, name); }
@@ -862,8 +872,14 @@ No reply is needed.
 ${SIGNOFF_PARTNERSHIPS}`,
 };
 
-export function buildSecondTouch(key: TouchTemplate, name: string | null): string {
-  return applySalutation(SECOND_TOUCH[key], name);
+const SUPPLIER_SECOND_TOUCH_ASKS = ' If you have not sent it yet, your website or online store link, and whether you offer dropshipping, are welcome too.';
+
+export function buildSecondTouch(key: TouchTemplate, name: string | null, opts: { supplierDetailsOnFile?: boolean } = {}): string {
+  // A supplier whose link and dropshipping answer are both on file is not asked again (design 2026-12-02).
+  const text = key === 'supplier_ack' && opts.supplierDetailsOnFile
+    ? SECOND_TOUCH[key].replace(SUPPLIER_SECOND_TOUCH_ASKS, '')
+    : SECOND_TOUCH[key];
+  return applySalutation(text, name);
 }
 
 // --- Accepted-partner support reply (2026-07-14) ----------------------------
