@@ -149,7 +149,7 @@ describe('order events (order trail)', () => {
     const removed = await store.redactOrders(['O1']);
 
     expect(removed).toBe(1);
-    expect(batches).toEqual([2]); // one batch, holding both deletes
+    expect(batches).toEqual([3]); // one batch: the orders, their trail and their sales invoices
     expect(await store.listOrderEvents('O1')).toEqual([]);
     expect(await store.getOrder('O1')).toBeNull();
   });

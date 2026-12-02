@@ -946,6 +946,8 @@ async function loadOrders(){
     currentMode=r.mode||'manual'; currentCreateOnly=!!r.createOnly; renderMode();
     renderHookLine(r.hooks||null);
     if(r.alertEmail&&el('alertemail')) el('alertemail').value=r.alertEmail;
+    var sel=r.invoiceSeller||null;
+    if(sel&&el('invname')){ el('invname').value=sel.name||''; el('invemail').value=sel.email||''; el('invaddr').value=sel.address||''; }
     var list=el('ordlist');
     var awaiting=ordersAwaitingOwnerPayment(r.orders);
     var banner=el('awaitbanner');
@@ -960,14 +962,17 @@ async function loadOrders(){
     setMsg('ordmsg','','muted');
     var rows=r.orders.map(function(o){
       var holds=(o.holds&&o.holds.length)?(' · '+o.holds.join(', ')):'';
-      var act=orderRowActions(o);
+      var act=orderRowActions(o)+orderInvoiceActions(o);
       var tn=o.tracking?(' · '+esc(o.tracking)):'';
       var cjid=o.cj?(' · CJ '+esc(o.cj)):'';
-      return '<tr><td><button class="ghost" data-ev="'+esc(o.id)+'">'+esc(o.name||o.id)+'</button></td><td>'+esc((o.currency||'')+' '+(o.total!=null?o.total:''))+'</td><td><strong>'+esc(orderStatusLabel(o))+'</strong>'+esc(holds)+cjid+tn+'</td><td>'+act+'</td></tr>';
+      var inv=o.invoice?(' · invoice '+esc(o.invoice.number)+(o.invoice.sentAt?(' sent '+esc(new Date(o.invoice.sentAt).toLocaleDateString())):' not sent')):'';
+      return '<tr><td><button class="ghost" data-ev="'+esc(o.id)+'">'+esc(o.name||o.id)+'</button></td><td>'+esc((o.currency||'')+' '+(o.total!=null?o.total:''))+'</td><td><strong>'+esc(orderStatusLabel(o))+'</strong>'+esc(holds)+cjid+tn+inv+'</td><td>'+act+'</td></tr>';
     }).join('');
     list.innerHTML='<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Order</th><th style="text-align:left">Total</th><th style="text-align:left">Status</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>';
     var bts=list.querySelectorAll('button[data-act]');
     for(var i=0;i<bts.length;i++){ bts[i].onclick=function(){ orderAction(this.getAttribute('data-id'), this.getAttribute('data-act')); }; }
+    var invbts=list.querySelectorAll('button[data-inv]');
+    for(var n=0;n<invbts.length;n++){ invbts[n].onclick=function(){ orderInvoice(this.getAttribute('data-id'), this.getAttribute('data-inv')); }; }
     var evbts=list.querySelectorAll('button[data-ev]');
     for(var k=0;k<evbts.length;k++){ evbts[k].onclick=function(){ toggleOrderEvents(this.getAttribute('data-ev'), this); }; }
   }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }
@@ -1002,6 +1007,51 @@ function orderRowActions(o){
   // once CJ is known to show it gone (cjGone): nothing is left to delete.
   if(o.status==='cancelled'&&!o.ownerPaidAt&&!o.cjGone) return '<button class="ghost" data-act="cj-delete" data-id="'+esc(o.id)+'">Delete at CJ</button>';
   return '';
+}
+// Sales invoice (owner 2026-12-01). "Invoice" downloads the PDF, making the
+// invoice the first time. "Send invoice" is offered only once an invoice
+// exists, so the owner has seen it before the customer does; it emails the
+// customer once and takes a second click within 8s, like "I paid this".
+function orderInvoiceActions(o){
+  if(o.status==='cancelled'&&!o.invoice) return '';
+  var b=' <button class="ghost" data-inv="open" data-id="'+esc(o.id)+'">Invoice</button>';
+  if(o.invoice&&!o.invoice.sentAt) b+=' <button class="ghost" data-inv="send" data-id="'+esc(o.id)+'">Send invoice</button>';
+  return b;
+}
+var invArmed='';
+async function orderInvoice(id,act){
+  if(act==='send'&&invArmed!==id){
+    invArmed=id;
+    setMsg('ordmsg','Email this invoice to the customer now? It is sent once and cannot be recalled. Click Send invoice again within 8s to confirm.','no');
+    setTimeout(function(){ if(invArmed===id){ invArmed=''; setMsg('ordmsg','Cancelled.','muted'); } },8000);
+    return;
+  }
+  invArmed='';
+  setMsg('ordmsg',act==='send'?'Sending the invoice…':'Getting the invoice…','muted');
+  try{
+    var r=await api('/order-invoice',{id:id,action:act});
+    if(!r.ok){ setMsg('ordmsg','Invoice: '+(r.error||'unknown error'),'no'); return; }
+    if(act==='send'){ await loadOrders(); setMsg('ordmsg','Invoice '+r.number+' sent to '+r.sentTo+'.','ok'); return; }
+    saveInvoiceFile(r.filename,r.pdf);
+    await loadOrders();
+    setMsg('ordmsg','Invoice '+r.number+' downloaded'+(r.created?' (made just now)':'')+'. '+(r.sentAt?'It was already sent to the customer.':(r.hasEmail?'Check it, then use Send invoice to email it to the customer.':'This order has no email address in Shopify, so it cannot be emailed.')),'ok');
+  }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }
+}
+function saveInvoiceFile(name,b64){
+  var bin=atob(b64); var bytes=new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  var url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+  var a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(url); },10000);
+}
+async function saveInvoiceSeller(){
+  var b=el('invsellerbtn'); b.disabled=true;
+  try{
+    var r=await api('/invoice-seller',{name:el('invname').value,address:el('invaddr').value,email:el('invemail').value});
+    if(!r.ok){ setMsg('ordmsg','Invoice details not saved: '+(r.error||'unknown error'),'no'); return; }
+    setMsg('ordmsg','Invoice details saved. New invoices will be from '+r.seller.name+'.','ok');
+  }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }
+  finally{ b.disabled=false; }
 }
 // "I paid this" is a statement about money and "Delete at CJ" cannot be
 // undone, so each takes a second click within 8s, like switching PawScout mode

@@ -24,6 +24,8 @@ export interface EmailMessage {
   /** Send-time labels echoed back inside every Resend webhook event - how an
    * opened/clicked event finds its campaign or inbox thread again. */
   tags?: { name: string; value: string }[];
+  /** Files sent with the email; `content` is the file's bytes in base64. */
+  attachments?: { filename: string; content: string }[];
 }
 
 /** Resend tags allow only ASCII letters, digits, underscores and dashes (both
@@ -51,6 +53,7 @@ export async function sendEmail(apiKey: string, msg: EmailMessage, fetchImpl: ty
         ...(msg.text ? { text: msg.text } : {}),
         ...(msg.replyTo ? { reply_to: msg.replyTo } : {}),
         ...(msg.tags?.length ? { tags: msg.tags.map((t) => ({ name: sanitizeTag(t.name), value: sanitizeTag(t.value) })) } : {}),
+        ...(msg.attachments?.length ? { attachments: msg.attachments.map((a) => ({ filename: a.filename, content: a.content })) } : {}),
         headers: { 'Message-ID': messageId, ...(msg.headers ?? {}) }
       })
     });

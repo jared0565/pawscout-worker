@@ -60,6 +60,7 @@ import { LlmClient, classifyKeyword, curateProduct, pickHeroImage, rewriteDescri
 import { buildPreview, getDetailPreferWarehouse, curateDetailImages, confirmAndImport, reconcileAddonVisibility, reconcileHeroImages, reconcileCatalogImages, reconcileDescriptions, reconcileCategories } from './proxy/import';
 import { setProductNote } from './proxy/product-note';
 import { makeAdminGraphql } from './shopify-admin';
+import { validateSeller, issueSalesInvoice, sendSalesInvoice, listSalesInvoices, renderInvoicePdf, pdfBase64 } from './sales-invoice';
 import { getProfitConsole, saveProfitFlags, archiveProfitProduct, clearProfitDecisions, setProfitKeepAction, rejectProfitMatch, recalibrateProfitDrops } from './profit-console';
 import { runProfitAgent, competitorSignal, judgeImportedLink } from './profitability';
 import { ebayFromEnv } from './market';
@@ -1668,17 +1669,20 @@ app.post('/api/orders', async (c) => {
   // cjGone: CJ is known to show the supplier order as gone, so the console no
   // longer offers Delete at CJ for it (src/order-supplier-delete.ts).
   const gone = await store.supplierGoneOrderIds();
+  // invoice: the sales invoice on record for the order, if one was made.
+  const invoices = await listSalesInvoices(store);
   const orders = (await store.listOrders(null, 50)).map((o) => ({
     id: o.shopify_order_id, name: o.order_name, total: o.total_price, currency: o.currency,
     status: o.status, holds: parseHoldReasons(o.hold_reasons), cj: o.cj_order_id, tracking: o.tracking_number,
-    ownerPaidAt: o.owner_paid_at ?? null, cjGone: gone.has(o.shopify_order_id)
+    ownerPaidAt: o.owner_paid_at ?? null, cjGone: gone.has(o.shopify_order_id),
+    invoice: invoices.get(o.shopify_order_id) ?? null
   }));
   // Webhook-subscription health (the daily stage, or the console's own
   // "Check order events" button) - null when never checked, unparseable, or
   // shaped wrong; "unknown" (unverified) reads as an explicit error rather
   // than a confident MISSING.
   const hooks = parseStoredHooks(await store.getSearchCache(JOB_STAMP_ORDER_HOOKS));
-  return c.json({ ok: true, orders, mode: cfg?.fulfil.mode ?? 'manual', createOnly: cfg?.fulfil.createOnly === true, alertEmail: cfg?.fulfil.alertEmail ?? '', hooks });
+  return c.json({ ok: true, orders, mode: cfg?.fulfil.mode ?? 'manual', createOnly: cfg?.fulfil.createOnly === true, alertEmail: cfg?.fulfil.alertEmail ?? '', hooks, invoiceSeller: await store.getInvoiceSeller() });
 });
 // The order trail for one order - the append-only reconstruction of what
 // happened to it (received/held/queued/... through cancel/refund/operator
@@ -1775,6 +1779,52 @@ app.post('/api/cj-account', async (c) => {
   try { account = await cj.getAccountIdentity(); }
   catch (e) { accountError = e instanceof Error ? e.message : String(e); }
   return c.json({ ok: true, keyAccountId, account, accountError });
+});
+// Who the sales invoice is from (owner 2026-12-01). An empty body reads the
+// stored details; a body with any of the three fields replaces them. Never
+// read from Shopify: its billing address is the owner's private one.
+app.post('/api/invoice-seller', async (c) => {
+  const s = await shopOf(c); if (typeof s !== 'string') return s;
+  let body: Record<string, unknown> = {};
+  try { body = ((await c.req.json()) ?? {}) as Record<string, unknown>; } catch { body = {}; }
+  if (body.name === undefined && body.address === undefined && body.email === undefined) {
+    return c.json({ ok: true, seller: await new TenantStore(c.env.DB, s).getInvoiceSeller() });
+  }
+  const v = validateSeller(body);
+  if (!v.ok) return c.json({ ok: false, error: v.error }, 400);
+  await new TenantStore(c.env.DB, s).saveInvoiceSeller(v.seller, new Date().toISOString());
+  return c.json({ ok: true, seller: v.seller });
+});
+// The sales invoice for one order (owner 2026-12-01). 'open' answers the PDF,
+// making the invoice from Shopify's order the first time and reading the
+// frozen record after that. 'send' emails the customer their copy, once, and
+// only ever on this request: nothing sends an invoice by itself.
+app.post('/api/order-invoice', async (c) => {
+  const s = await shopOf(c); if (typeof s !== 'string') return s;
+  let body: { id?: unknown; action?: unknown } = {};
+  try { body = await c.req.json(); } catch { /* id stays undefined -> 400 below */ }
+  const id = typeof body.id === 'string' && /^\d{1,24}$/.test(body.id) ? body.id : '';
+  const action = body.action === 'send' ? 'send' : body.action === undefined || body.action === 'open' ? 'open' : '';
+  if (!id || !action) return c.json({ ok: false, error: 'Bad request' }, 400);
+  const store = new TenantStore(c.env.DB, s);
+  if (!(await store.getOrder(id))) return c.json({ ok: false, error: 'Order not found' }, 404);
+  const now = new Date().toISOString();
+  if (action === 'send') {
+    const r = await sendSalesInvoice(store, c.env.RESEND_API_KEY ?? '', id, now);
+    if (!r.ok) return c.json({ ok: false, error: r.error }, r.code);
+    await store.addOrderEvent(id, 'operator-action', `invoice-sent ${r.number}`);
+    return c.json({ ok: true, number: r.number, sentTo: r.sentTo });
+  }
+  const admin = await adminForShop(c.env, store).catch(() => null);
+  if (!admin) return c.json({ ok: false, error: 'Shopify is not connected, so no invoice was made.' }, 409);
+  const r = await issueSalesInvoice(store, admin, id, now);
+  if (!r.ok) return c.json({ ok: false, error: r.error }, r.code);
+  if (r.created) await store.addOrderEvent(id, 'operator-action', `invoice-issued ${r.row.invoice_number}`);
+  return c.json({
+    ok: true, number: r.row.invoice_number, created: r.created, total: r.row.total, currency: r.row.currency,
+    hasEmail: !!r.data.customerEmail, sentAt: r.row.sent_at, sentTo: r.row.sent_to,
+    filename: `${r.row.invoice_number}.pdf`, pdf: pdfBase64(renderInvoicePdf(r.data))
+  });
 });
 // Read-only freight quote: what CJ actually charges to ship ONE unit of a
 // product to a destination country, cheapest line first. Resolves a

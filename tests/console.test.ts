@@ -44,6 +44,19 @@ describe('consolePage', () => {
     expect(scripts).toContain("api('/cj-account',{})");
   });
 
+  // 2026-12-01: sales invoice. The seller details form, a download button on
+  // every order, and a Send button that is offered only once an invoice exists.
+  it('orders card has the sales invoice seller form and per-order Invoice / Send invoice actions', async () => {
+    const html = await consolePage('test-api-key').text();
+    for (const id of ['invname', 'invemail', 'invaddr', 'invsellerbtn']) expect(html).toContain('id="' + id + '"');
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    expect(scripts).toContain("api('/invoice-seller',{name:");
+    expect(scripts).toContain("api('/order-invoice',{id:id,action:act})");
+    expect(scripts).toContain('data-inv="open"');
+    expect(scripts).toContain("if(o.invoice&&!o.invoice.sentAt) b+=' <button class=\"ghost\" data-inv=\"send\"");
+    expect(scripts).toContain('Click Send invoice again within 8s to confirm.');
+  });
+
   // 2026-09-19: orders card surfaces webhook subscription health, a re-check
   // button, and a per-order event timeline.
   it('orders card surfaces order-events webhook status, a recheck button, and per-order timelines', async () => {

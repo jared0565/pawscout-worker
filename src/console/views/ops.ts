@@ -26,6 +26,18 @@ export const opsView = `  <section class="card">
       <button class="ghost" id="testemailbtn" onclick="sendTestEmail()">Send test email</button>
     </div>
     <p class="sub" style="margin:6px 0 0">PawScout emails this address whenever it creates an order in CJ that is awaiting your payment, so you can pay it ASAP.</p>
+    <details style="margin:8px 0">
+      <summary class="sub" style="cursor:pointer">Sales invoice: who it is from</summary>
+      <div class="row" style="margin-top:6px">
+        <input id="invname" type="text" maxlength="80" placeholder="Name on the invoice" style="flex:1;min-width:200px">
+        <input id="invemail" type="email" maxlength="120" placeholder="Email for invoice questions" style="flex:1;min-width:200px">
+      </div>
+      <div class="row" style="margin-top:6px">
+        <textarea id="invaddr" rows="4" placeholder="Address on the invoice, one line per row" style="flex:1;min-width:200px"></textarea>
+        <button class="ghost" id="invsellerbtn" onclick="saveInvoiceSeller()">Save invoice details</button>
+      </div>
+      <p class="sub" style="margin:6px 0 0">Printed at the top of every sales invoice. Use the address you publish to customers. An invoice that already exists keeps the details it was made with. <strong>Invoice</strong> next to an order downloads its PDF; <strong>Send invoice</strong> emails it to the customer, once, and only when you press it.</p>
+    </details>
     <p class="sub" style="margin:0 0 8px"><strong>Manual</strong>: orders just queue - you pay in CJ by hand. <strong>CJ app</strong>: CJ's own Shopify app fulfils; PawScout stays out. <strong>PawScout auto</strong>: PawScout creates + pays + tracks automatically - only after the CJ wallet is funded AND CJ's native order-import is OFF (else duplicate orders). <strong>Create-only</strong> (PawScout mode only): PawScout creates the CJ order but does NOT pay it - it shows below as <em>awaiting-payment</em> with the CJ order id and you pay it in CJ; PawScout cannot see a payment you make by hand, so once you have paid it, press <em>I paid this</em> next to it: PawScout then stops asking you to pay it, never pays it itself, and still syncs its tracking back automatically. Use this until the wallet is funded.</p>
     <div id="awaitbanner" class="msg" style="display:none"></div>
     <div id="ordlist"></div>
