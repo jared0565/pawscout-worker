@@ -519,7 +519,7 @@ export async function draftReply(
     : touch === 'follow_up' ? SUPPLIER_FOLLOW_UP_MAX_WORDS
     : DRAFT_MAX_WORDS;
   const files = input.files && offNiche ? { ...input.files, offNiche: true } : input.files;
-  const qctx: DraftQualityContext = { maxWords, askedDelivery: asksDoYouDeliver(latest), priorOutbound: input.priorOutbound, customerText: latest, buyingLane: BUYING_LANES.has(agent.category), supplierLane, supplierOwes, offNiche, files, openText: latest };
+  const qctx: DraftQualityContext = { maxWords, askedDelivery: asksDoYouDeliver(latest), priorOutbound: input.priorOutbound, customerText: latest, buyingLane: BUYING_LANES.has(agent.category), supplierLane, supplierOwes, offNiche, finalClose: touch === 'final_close', files, openText: latest };
   const refined = await refineUntilClean(
     result.value,
     (prev, issues) => reviseDraft(llm, store, chain, agent, grounding, guidance, latest, baseUser, prev.bodyText, issues, shippingFact, eventFact, input.recall, input.reading),

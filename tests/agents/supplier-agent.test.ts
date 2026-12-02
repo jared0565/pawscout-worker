@@ -135,6 +135,11 @@ describe('supplier touch and on-file facts', () => {
     const at = (touch: string) => ({ confident: true, facts: '', quotesFigure: false, data: { offNiche: false, touch, sentCount: 2 } });
     expect(supplierAgent.promptFragment(at('final_close'))).toContain('At most 40 words');
     expect(supplierAgent.promptFragment(at('final_close'))).toContain('Ask no question');
+    // The close stands alone, like the off-niche prompt: the full prompt's
+    // catalogue invitation and questions must not reach the last reply.
+    expect(supplierAgent.promptFragment(at('final_close'))).not.toContain('welcome to email over');
+    expect(supplierAgent.promptFragment(at('final_close'))).toContain('Do not invite a catalogue');
+    expect(supplierAgent.promptFragment(at('final_close'))).not.toMatch(/[–—]/);
     expect(supplierAgent.promptFragment(at('follow_up'))).toContain('only what is new');
     expect(supplierAgent.promptFragment(at('first'))).toBe(SUPPLIER_PROMPT);
   });

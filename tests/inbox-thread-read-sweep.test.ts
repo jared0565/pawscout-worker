@@ -606,3 +606,19 @@ describe('supplier sender memory across threads', () => {
     expect(JSON.parse(d!.meta_json ?? '{}').template).toBeUndefined();
   });
 });
+
+describe('supplier final close yields to an owed file sentence', () => {
+  it('a mentioned file that never arrived gets an honest follow-up, not the close', async () => {
+    const EMAIL = 'allen@honeybaby.test';
+    const reading = { ...supplierReading, supplier: { ...supplierReading.supplier, website: 'https://honeybaby.test/', dropship: 'no' } };
+    const { s, tid } = await seed({ email: EMAIL, name: 'Allen', category: 'supplier', inbound: ['Please see our new catalogue attached.'] });
+    for (const n of [1, 2]) {
+      const p = await s.createThread({ contactEmail: EMAIL, subject: `Earlier ${n}`, subjectNorm: `earlier ${n}`, receivedAt: `2026-09-1${n}T10:00:00Z`, initialStatus: 'awaiting_customer' });
+      await s.insertOutboundMessage({ threadId: p, messageId: `<q${n}@activepaw.co.uk>`, from: 'contact@activepaw.co.uk', to: EMAIL, subject: `Re: Earlier ${n}`, bodyText: `Earlier reply ${n}.`, bodyHtml: '', sentAt: `2026-09-1${n}T12:00:00Z` });
+    }
+    const r = await composeDraftForThread(ENV, s, (await s.getConfig())!, (await s.getThreadWithMessages(tid))!.thread, llm(reading).fetchImpl);
+    const d = await s.getDraft((r as { draftId: string }).draftId);
+    expect(JSON.parse(d!.meta_json ?? '{}').template).toBeUndefined();
+    expect(d!.body_text).toContain('did not reach us');
+  });
+});

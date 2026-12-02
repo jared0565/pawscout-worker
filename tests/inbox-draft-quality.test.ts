@@ -679,3 +679,14 @@ describe('stripUnowedSupplierAsks', () => {
     expect(flagged(true)).toBe(false);
   });
 });
+
+// Design 2026-12-02: the final close goes quiet afterwards, so it must never
+// invite more mail.
+describe('final close never invites files', () => {
+  it('flags a catalogue invitation on a final close only', () => {
+    const body = 'Thank you. Your details are on file. You are welcome to email over your catalogue.';
+    const flagged = (finalClose: boolean) => findDraftIssues(body, { supplierLane: true, finalClose }).some((i) => i.includes('last reply'));
+    expect(flagged(true)).toBe(true);
+    expect(flagged(false)).toBe(false);
+  });
+});

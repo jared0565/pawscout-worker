@@ -90,8 +90,18 @@ export const SUPPLIER_CLOSE_TEMPLATE = 'supplier_close';
 export const FOLLOW_UP_SUPPLIER_PROMPT =
   'We have replied to this sender before. Answer only what is new in their latest message, in at most 60 words, and repeat no invitation or question from earlier replies.';
 
+// Standalone, like the off-niche prompt: the full prompt's catalogue invitation
+// and questions must never reach the last reply, because the address goes
+// quiet after it.
 export const FINAL_CLOSE_SUPPLIER_PROMPT =
-  'This is our last reply to this sender. Thank them in a few words. If they asked to move to WhatsApp, a call or a meeting, say we keep supplier contact on email, not this time. Say their details are on file. Ask no question, invite nothing, promise nothing. At most 40 words.';
+  'This sender is a supplier we have already replied to more than once, and this is our last reply to them. Thank them in a few words. If they asked to move to WhatsApp, a call or a meeting, say we keep supplier contact on email, not this time. Say their details are on file. ' +
+  'Do not invite a catalogue or any file, do not ask for links or about dropshipping, and do not mention files. Ask no question, invite nothing, promise nothing. At most 40 words.';
+
+/** The same grounding with another touch (the sweep steps a close down to a
+ *  follow-up while a file sentence is still owed). */
+export function withSupplierTouch(g: Grounding, touch: SupplierTouch): Grounding {
+  return { ...g, data: { ...(g.data as Record<string, unknown> | undefined), touch } };
+}
 
 export const supplierAgent: CategoryAgent = {
   category: 'supplier',
@@ -124,7 +134,7 @@ export const supplierAgent: CategoryAgent = {
   promptFragment(g: Grounding): string {
     if (isOffNicheGrounding(g)) return OFF_NICHE_SUPPLIER_PROMPT;
     const touch = supplierTouchOf(g);
-    if (touch === 'final_close') return `${SUPPLIER_PROMPT} ${FINAL_CLOSE_SUPPLIER_PROMPT}`;
+    if (touch === 'final_close') return FINAL_CLOSE_SUPPLIER_PROMPT;
     if (touch === 'follow_up') return `${SUPPLIER_PROMPT} ${FOLLOW_UP_SUPPLIER_PROMPT}`;
     return SUPPLIER_PROMPT;
   },

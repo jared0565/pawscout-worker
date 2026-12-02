@@ -161,6 +161,7 @@ export interface DraftQualityContext {
   supplierLane?: boolean;   // supplier lane: the reply must promise nothing (owner decision 2026-09-27)
   supplierOwes?: SupplierOwed; // supplier lane: the questions this reply must ask (owner decision 2026-09-28)
   offNiche?: boolean;       // supplier lane: the register files the sender off-niche (design 2026-11-14, 8.2)
+  finalClose?: boolean;     // supplier lane: our last reply to the address, so it invites nothing (design 2026-12-02)
   files?: FileContext;      // what the stored file rows say arrived (design 2026-11-14, section 6)
   openText?: string;        // the open inbound text, for the missing-file and refused-file rules
 }
@@ -564,6 +565,9 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
     if (stripUnowedSupplierAsks(bodyText, ctx.supplierOwes) !== bodyText) {
       issues.push('This supplier has already told us their website or store link, or whether they dropship, or we have already asked, so do not ask again. Remove that question and keep the rest of the reply as it is.');
     }
+  }
+  if (ctx.supplierLane && ctx.finalClose && invitesFiles(bodyText)) {
+    issues.push('This is our last reply to this supplier, and we will not reply again. Do not invite a catalogue, a price list or any file; say only that their details are on file.');
   }
   if (ctx.supplierLane && ctx.offNiche && invitesFiles(bodyText)) {
     issues.push('This supplier offers goods outside our range. Do not invite a catalogue or any file; say only that we have noted their details and keep them on file for future reference.');

@@ -22,13 +22,13 @@ import { stripQuotedReply } from './quote';
 import { repeatsPriorOutbound, outboundBodies } from './repeat';
 import { recallAnswers, ensureAnswerBackfill } from './answer-memory';
 import { agentFor } from './agents/registry';
-import { supplierTouchOf, SUPPLIER_CLOSE_TEMPLATE } from './agents/supplier';
+import { supplierTouchOf, withSupplierTouch, SUPPLIER_CLOSE_TEMPLATE } from './agents/supplier';
 import { resolveAgents } from './agents/config';
 import type { AgentContext, CategoryAgent, Department, Grounding } from './agents/types';
 import type { ThreadRow, InvoiceLineItem, DraftMeta } from './types';
 import { CjClient, CjTokenManager, cjFetchFromEnv } from '../cj';
 import { readThread, isSupplierRole, type ThreadReading } from './thread-read';
-import { promisesSupplier, buildFileContext, fileHoldReasons } from './draft-quality';
+import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed } from './draft-quality';
 import { openBatchHasNoNewWords } from './contentless';
 import { Vault } from '../vault';
 import { runSupplierBackfillStep } from './supplier-backfill';
@@ -498,7 +498,7 @@ export async function composeDraftForThread(
     contactEmail: t.contact_email, customerName: contact?.name ?? null,
     productQuery: reading?.productQuery ?? null, llm, reading,
   };
-  const grounding = await agent.ground(ctx); // never throws; miss => { confident:false }
+  let grounding = await agent.ground(ctx); // never throws; miss => { confident:false }
 
   // The DRAFTER instead sees the full two-sided flow (both directions, labeled),
   // so a multi-turn reply fits what has already been said. See buildDraftTranscript.
@@ -515,6 +515,13 @@ export async function composeDraftForThread(
   // from this contact on any thread, and the refused files and any file record
   // on the open inbound messages. The honest-file rules read this, never the text.
   const fileCtx = buildFileContext(await contactFilesFor(store, t.contact_email), files, got.messages);
+  // Design 2026-12-02: the supplier final close asks nothing and is followed by
+  // quiet, so it never stands in for an owed file sentence (a file they mentioned
+  // that never arrived, or one we refused). That reply is a short follow-up.
+  if (supplierTouchOf(grounding) === 'final_close') {
+    const owedFiles = fileAsksOwed(fileCtx, latestInbound);
+    if (owedFiles.missing || owedFiles.refused) grounding = withSupplierTouch(grounding, 'follow_up');
+  }
 
   // Supplier lane (design 2026-11-14, 8.1): the register row, freshly merged
   // above, and our replies on every thread with this supplier, so a question
