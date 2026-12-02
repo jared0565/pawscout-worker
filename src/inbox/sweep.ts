@@ -22,6 +22,7 @@ import { stripQuotedReply } from './quote';
 import { repeatsPriorOutbound, outboundBodies } from './repeat';
 import { recallAnswers, ensureAnswerBackfill } from './answer-memory';
 import { agentFor } from './agents/registry';
+import { supplierTouchOf, SUPPLIER_CLOSE_TEMPLATE } from './agents/supplier';
 import { resolveAgents } from './agents/config';
 import type { AgentContext, CategoryAgent, Department, Grounding } from './agents/types';
 import type { ThreadRow, InvoiceLineItem, DraftMeta } from './types';
@@ -482,6 +483,13 @@ export async function composeDraftForThread(
     ? 'other'
     : t.primary_category;
   const agent = agentFor(groundedCategory);
+  // Design 2026-12-02: after our final close to a supplier ADDRESS has gone out,
+  // on any thread, its later messages get no draft and no owner alert. The
+  // thread stays visible in the console, and Draft anyway (force) still drafts.
+  if (agent.category === 'supplier' && !opts.force && await store.hasSentTemplateDraftForContact(t.contact_email, [SUPPLIER_CLOSE_TEMPLATE])) {
+    await store.setThreadStatus(t.id, 'awaiting_customer');
+    return { noReply: true };
+  }
   // Grounding gets the INBOUND-ONLY `conversation`: deriveDestinationCountry
   // (product/shipping agents) reads ctx.conversation, and our own outbound text
   // ("...to the UK", "activepaw.co.uk") would corrupt the destination it infers.
@@ -580,6 +588,8 @@ export async function composeDraftForThread(
 /** A held sourcing offer remembers the supplier item it quoted, so the send
  * can refuse it once that item has changed (aramid 53d7292e). */
 export function draftMetaFromGrounding(grounding: Grounding): DraftMeta | undefined {
+  // The supplier final close is keyed, so sending it quiets the address (design 2026-12-02).
+  if (supplierTouchOf(grounding) === 'final_close') return { template: SUPPLIER_CLOSE_TEMPLATE };
   if (grounding.holdReason !== 'sourcing_offer') return undefined;
   const pid = (grounding.data as { sourcingPid?: unknown } | undefined)?.sourcingPid;
   return typeof pid === 'string' && pid ? { sourcingPid: pid } : undefined;

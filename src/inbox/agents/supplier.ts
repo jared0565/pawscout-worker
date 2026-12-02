@@ -83,6 +83,10 @@ export function supplierOnFileText(row: SupplierRow | null, sentCount: number): 
   return parts.join(' ');
 }
 
+/** DraftMeta.template on the final close: once one is sent to an address, the
+ *  supplier lane goes quiet for that address on every thread. */
+export const SUPPLIER_CLOSE_TEMPLATE = 'supplier_close';
+
 export const FOLLOW_UP_SUPPLIER_PROMPT =
   'We have replied to this sender before. Answer only what is new in their latest message, in at most 60 words, and repeat no invitation or question from earlier replies.';
 

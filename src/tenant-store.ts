@@ -2489,6 +2489,20 @@ export class TenantStore {
     return !!row;
   }
 
+  /** hasSentTemplateDraft across EVERY thread of one address (design 2026-12-02):
+   *  a supplier who opens a new thread after our final close is still closed. */
+  async hasSentTemplateDraftForContact(email: string, templates: readonly string[]): Promise<boolean> {
+    if (!templates.length) return false;
+    const marks = templates.map((_, i) => `?${i + 3}`).join(', ');
+    const row = await this.db
+      .prepare(`SELECT 1 AS hit FROM inbox_drafts d JOIN inbox_threads t ON t.shop = d.shop AND t.id = d.thread_id
+                WHERE d.shop = ?1 AND t.contact_email = ?2 AND d.status IN ('sent', 'auto_sent')
+                AND json_extract(d.meta_json, '$.template') IN (${marks}) LIMIT 1`)
+      .bind(this.shop, email.trim().toLowerCase(), ...templates)
+      .first<{ hit: number }>();
+    return !!row;
+  }
+
   /**
    * Add ONE label to a thread, non-destructively (keeps any existing labels). Used
    * on send to auto-tag the thread by its classifier category so the merchant never

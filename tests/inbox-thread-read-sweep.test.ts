@@ -555,3 +555,54 @@ describe('the contentless gate fails open', () => {
     expect(r && 'draftId' in r).toBe(true);
   });
 });
+
+// Design 2026-12-02 (supplier sender memory). HoneybabyPet wrote on four
+// threads and got four full replies. Replies to the ADDRESS are counted on
+// every thread: after two, a message with no open question gets the final
+// close, keyed so that once it is sent the address goes quiet.
+describe('supplier sender memory across threads', () => {
+  async function priorThread(s: TenantStore, email: string, n: number) {
+    const tid = await s.createThread({ contactEmail: email, subject: `Earlier ${n}`, subjectNorm: `earlier ${n}`, receivedAt: `2026-09-1${n}T10:00:00Z`, initialStatus: 'awaiting_customer' });
+    await s.insertOutboundMessage({ threadId: tid, messageId: `<p${n}@activepaw.co.uk>`, from: 'contact@activepaw.co.uk', to: email, subject: `Re: Earlier ${n}`, bodyText: `Earlier reply ${n}. Could you share your website, and do you offer dropshipping?`, bodyHtml: '', sentAt: `2026-09-1${n}T12:00:00Z` });
+  }
+  const EMAIL = 'allen@honeybaby.test';
+  const reading = { ...supplierReading, supplier: { ...supplierReading.supplier, website: 'https://honeybaby.test/', dropship: 'no' } };
+
+  it('a third reply with no open question is the keyed final close and asks nothing', async () => {
+    const { s, tid } = await seed({ email: EMAIL, name: 'Allen', category: 'supplier', inbound: ['Thank you, please keep us on file.'] });
+    await priorThread(s, EMAIL, 1);
+    await priorThread(s, EMAIL, 2);
+    const r = await composeDraftForThread(ENV, s, (await s.getConfig())!, (await s.getThreadWithMessages(tid))!.thread, llm(reading).fetchImpl);
+    expect(r && 'draftId' in r).toBe(true);
+    const d = await s.getDraft((r as { draftId: string }).draftId);
+    expect(JSON.parse(d!.meta_json ?? '{}').template).toBe('supplier_close');
+    expect(d!.body_text).not.toMatch(/dropship|alibaba/i);
+  });
+
+  it('once a close was sent, a new thread from the address gets no draft; Draft anyway still drafts', async () => {
+    const { s, tid } = await seed({ email: EMAIL, name: 'Allen', category: 'supplier', inbound: ['Thank you, please keep us on file.'] });
+    await priorThread(s, EMAIL, 1);
+    await priorThread(s, EMAIL, 2);
+    const first = await composeDraftForThread(ENV, s, (await s.getConfig())!, (await s.getThreadWithMessages(tid))!.thread, llm(reading).fetchImpl);
+    await s.setDraftStatus((first as { draftId: string }).draftId, 'sent', { sentMessageId: '<close@activepaw.co.uk>', sentAt: '2026-12-02T10:00:00Z' });
+
+    const next = await s.createThread({ contactEmail: EMAIL, subject: 'New catalogue', subjectNorm: 'new catalogue', receivedAt: '2026-12-02T11:00:00Z', initialStatus: 'new' });
+    await s.insertInboundMessageIfNew({ threadId: next, messageId: '<n1@x>', inReplyTo: null, references: [], from: EMAIL, to: 'contact@activepaw.co.uk', subject: 'New catalogue', bodyText: 'Here is our new catalogue.', bodyHtml: null, headersJson: '{}', receivedAt: '2026-12-02T11:00:00Z' });
+    await s.setThreadClassification(next, { status: 'needs_reply', primaryCategory: 'supplier', intentScore: 10, summary: 's', classifiedAt: '2026-12-02T11:01:00Z' });
+
+    const quiet = await composeDraftForThread(ENV, s, (await s.getConfig())!, (await s.getThreadWithMessages(next))!.thread, llm(reading).fetchImpl);
+    expect(quiet).toEqual({ noReply: true });
+    expect((await s.getThreadWithMessages(next))!.thread.status).toBe('awaiting_customer');
+
+    const forced = await composeDraftForThread(ENV, s, (await s.getConfig())!, (await s.getThreadWithMessages(next))!.thread, llm(reading).fetchImpl, { force: true });
+    expect(forced && 'draftId' in forced).toBe(true);
+  });
+
+  it('a supplier with one earlier reply gets a follow-up, not the close', async () => {
+    const { s, tid } = await seed({ email: EMAIL, name: 'Allen', category: 'supplier', inbound: ['Thank you, please keep us on file.'] });
+    await priorThread(s, EMAIL, 1);
+    const r = await composeDraftForThread(ENV, s, (await s.getConfig())!, (await s.getThreadWithMessages(tid))!.thread, llm(reading).fetchImpl);
+    const d = await s.getDraft((r as { draftId: string }).draftId);
+    expect(JSON.parse(d!.meta_json ?? '{}').template).toBeUndefined();
+  });
+});
