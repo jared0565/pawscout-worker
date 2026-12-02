@@ -117,7 +117,7 @@ describe('supplier touch and on-file facts', () => {
     expect(text).toContain('Do not ask');
     expect(text).toContain('3 times');
     expect(supplierOnFileText(null, 0)).toBe('');
-    expect(text).not.toMatch(/[–—]/);
+    expect(text).not.toMatch(/[\u2013\u2014]/);
   });
 
   it('ground carries the touch and the facts, and degrades to a first reply when the reads fail', async () => {
@@ -139,7 +139,7 @@ describe('supplier touch and on-file facts', () => {
     // catalogue invitation and questions must not reach the last reply.
     expect(supplierAgent.promptFragment(at('final_close'))).not.toContain('welcome to email over');
     expect(supplierAgent.promptFragment(at('final_close'))).toContain('Do not invite a catalogue');
-    expect(supplierAgent.promptFragment(at('final_close'))).not.toMatch(/[–—]/);
+    expect(supplierAgent.promptFragment(at('final_close'))).not.toMatch(/[\u2013\u2014]/);
     expect(supplierAgent.promptFragment(at('follow_up'))).toContain('only what is new');
     expect(supplierAgent.promptFragment(at('first'))).toBe(SUPPLIER_PROMPT);
   });
