@@ -49,6 +49,17 @@ describe('netAfterAdsGbp', () => {
 });
 
 describe('productNetAfterAds (worst-variant policy, mirrors productAffiliateEligible)', () => {
+  it('productNetAfterAds judges each size on its own freight', () => {
+    const heavy = netAfterAdsGbp(8, 9, PRICING, DEFAULT_PROFIT).netGbp;
+    const light = netAfterAdsGbp(8, 1, PRICING, DEFAULT_PROFIT).netGbp;
+    expect(heavy).not.toBe(light); // the freight really moves the net
+    const p = productNetAfterAds([{ sellPriceUsd: 8, freightUsd: 1 }, { sellPriceUsd: 8, freightUsd: 9 }], PRICING, undefined, DEFAULT_PROFIT)!;
+    expect(p.worstNetGbp).toBe(Math.min(heavy, light));
+    // A size's own figure beats the product figure; a size without one uses it.
+    const q = productNetAfterAds([{ sellPriceUsd: 8, freightUsd: 1 }, { sellPriceUsd: 8 }], PRICING, 9, DEFAULT_PROFIT)!;
+    expect(q.worstNetGbp).toBe(Math.min(heavy, light));
+  });
+
   it('judges the product on its WORST sellable variant', () => {
     const a = netAfterAdsGbp(10, 0, PRICING, DEFAULT_PROFIT).netGbp;
     const b = netAfterAdsGbp(112, 0, PRICING, DEFAULT_PROFIT).netGbp;

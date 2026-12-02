@@ -80,15 +80,15 @@ export interface ProductNet {
  * null when no variant has a usable cost.
  */
 export function productNetAfterAds(
-  variants: { sellPriceUsd: number }[], pricing: Pricing, freightUsd: number | undefined, profit: ProfitConfig
+  variants: { sellPriceUsd: number; freightUsd?: number }[], pricing: Pricing, freightUsd: number | undefined, profit: ProfitConfig
 ): ProductNet | null {
   const sellable = variants.filter((v) => Number.isFinite(v.sellPriceUsd) && v.sellPriceUsd > 0);
   if (!sellable.length) return null;
-  const freight = freightUsd ?? 0;
   let worst: NetAfterAds | null = null;
   let fromRetail = Infinity;
   for (const v of sellable) {
-    const n = netAfterAdsGbp(v.sellPriceUsd, freight, pricing, profit);
+    // Each size on its own freight (withVariantFreight), else the product figure.
+    const n = netAfterAdsGbp(v.sellPriceUsd, v.freightUsd ?? freightUsd ?? 0, pricing, profit);
     if (!worst || n.netGbp < worst.netGbp) worst = n;
     if (n.retailGbp < fromRetail) fromRetail = n.retailGbp;
   }
