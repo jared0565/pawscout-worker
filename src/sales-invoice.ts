@@ -1,4 +1,5 @@
 import type { AdminGraphql } from './shopify-admin';
+import type { TenantStore } from './tenant-store';
 import { sendEmail } from './email';
 import { defaultFetch } from './safe-fetch';
 import { PdfDoc, wrapText, type PdfPage } from './pdf';
@@ -302,18 +303,9 @@ export function validateSeller(body: unknown): { ok: true; seller: InvoiceSeller
   return { ok: true, seller: { name, address: addressLines.join('\n'), email } };
 }
 
-export async function getInvoiceSeller(db: D1Database, shop: string): Promise<InvoiceSeller | null> {
-  return db.prepare('SELECT name, address, email FROM sales_invoice_seller WHERE shop = ?1').bind(shop).first<InvoiceSeller>();
-}
-
-export async function saveInvoiceSeller(db: D1Database, shop: string, seller: InvoiceSeller, nowIso: string): Promise<void> {
-  await db.prepare(
-    `INSERT INTO sales_invoice_seller (shop, name, address, email, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
-     ON CONFLICT (shop) DO UPDATE SET name = ?2, address = ?3, email = ?4, updated_at = ?5`
-  ).bind(shop, seller.name, seller.address, seller.email, nowIso).run();
-}
-
 // --- the record ---
+// The rows themselves are read and written by TenantStore, the only module
+// that touches the database (tests/guard.test.ts).
 
 export interface SalesInvoiceRow {
   shopify_order_id: string;
@@ -328,18 +320,10 @@ export interface SalesInvoiceRow {
   resend_id: string | null;
 }
 
-export async function getSalesInvoice(db: D1Database, shop: string, shopifyOrderId: string): Promise<SalesInvoiceRow | null> {
-  return db.prepare(
-    `SELECT shopify_order_id, invoice_number, order_name, issued_at, total, currency, data_json, sent_at, sent_to, resend_id
-     FROM sales_invoices WHERE shop = ?1 AND shopify_order_id = ?2`
-  ).bind(shop, shopifyOrderId).first<SalesInvoiceRow>();
-}
-
 /** Every invoice of the shop by order id, for the console's order list. */
-export async function listSalesInvoices(db: D1Database, shop: string): Promise<Map<string, { number: string; sentAt: string | null; sentTo: string | null }>> {
-  const res = await db.prepare('SELECT shopify_order_id, invoice_number, sent_at, sent_to FROM sales_invoices WHERE shop = ?1')
-    .bind(shop).all<{ shopify_order_id: string; invoice_number: string; sent_at: string | null; sent_to: string | null }>();
-  return new Map((res.results ?? []).map((r) => [r.shopify_order_id, { number: r.invoice_number, sentAt: r.sent_at, sentTo: r.sent_to }]));
+export async function listSalesInvoices(store: TenantStore): Promise<Map<string, { number: string; sentAt: string | null; sentTo: string | null }>> {
+  const rows = await store.listSalesInvoices();
+  return new Map(rows.map((r) => [r.shopify_order_id, { number: r.invoice_number, sentAt: r.sent_at, sentTo: r.sent_to }]));
 }
 
 export type IssueResult =
@@ -348,11 +332,11 @@ export type IssueResult =
 
 /** The invoice for an order: the one already on record, or a new one made
  *  from Shopify's order now. Never rewrites an existing invoice. */
-export async function issueSalesInvoice(db: D1Database, shop: string, admin: AdminGraphql, shopifyOrderId: string, nowIso: string): Promise<IssueResult> {
-  const existing = await getSalesInvoice(db, shop, shopifyOrderId);
+export async function issueSalesInvoice(store: TenantStore, admin: AdminGraphql, shopifyOrderId: string, nowIso: string): Promise<IssueResult> {
+  const existing = await store.getSalesInvoice(shopifyOrderId);
   if (existing) return { ok: true, row: existing, data: JSON.parse(existing.data_json) as InvoiceData, created: false };
 
-  const seller = await getInvoiceSeller(db, shop);
+  const seller = await store.getInvoiceSeller();
   if (!seller) return { ok: false, code: 409, error: 'Enter the invoice seller details first (the name, address and email the invoice is from), then try again.' };
 
   let order: Record<string, unknown> | null;
@@ -366,11 +350,10 @@ export async function issueSalesInvoice(db: D1Database, shop: string, admin: Adm
   if (!built.ok) return { ok: false, code: order ? 409 : 404, error: built.error };
 
   const d = built.data;
-  await db.prepare(
-    `INSERT OR IGNORE INTO sales_invoices (shop, shopify_order_id, invoice_number, order_name, issued_at, total, currency, data_json, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?5)`
-  ).bind(shop, shopifyOrderId, d.invoiceNumber, d.orderName, nowIso, d.total, d.currency, JSON.stringify(d)).run();
-  const row = await getSalesInvoice(db, shop, shopifyOrderId);
+  await store.insertSalesInvoiceIfNew({
+    shopifyOrderId, invoiceNumber: d.invoiceNumber, orderName: d.orderName, issuedAt: nowIso, total: d.total, currency: d.currency, dataJson: JSON.stringify(d)
+  });
+  const row = await store.getSalesInvoice(shopifyOrderId);
   if (!row) return { ok: false, code: 409, error: `Invoice ${d.invoiceNumber} already exists for another order, so no invoice was made.` };
   // A second request that lost the race reads the first one's record.
   return { ok: true, row, data: JSON.parse(row.data_json) as InvoiceData, created: row.issued_at === nowIso };
@@ -381,17 +364,17 @@ export type SendResult = { ok: true; number: string; sentTo: string } | { ok: fa
 /** Email the customer their copy, once. The send is claimed in the record
  *  before the email goes, so two clicks cannot send two emails; a failed send
  *  gives the claim back so it can be tried again. */
-export async function sendSalesInvoice(db: D1Database, shop: string, resendApiKey: string, shopifyOrderId: string, nowIso: string, fetchImpl: typeof fetch = defaultFetch): Promise<SendResult> {
-  const row = await getSalesInvoice(db, shop, shopifyOrderId);
+export async function sendSalesInvoice(store: TenantStore, resendApiKey: string, shopifyOrderId: string, nowIso: string, fetchImpl: typeof fetch = defaultFetch): Promise<SendResult> {
+  const row = await store.getSalesInvoice(shopifyOrderId);
   if (!row) return { ok: false, code: 404, error: 'No invoice exists for this order yet. Open the invoice first.' };
   const already = (r: SalesInvoiceRow): SendResult => ({ ok: false, code: 409, error: `This invoice was already sent to ${r.sent_to ?? 'the customer'} on ${longDate(r.sent_at ?? '')}. It is not sent twice.` });
   if (row.sent_at) return already(row);
   const d = JSON.parse(row.data_json) as InvoiceData;
   if (!d.customerEmail) return { ok: false, code: 409, error: 'This order has no email address in Shopify, so the invoice cannot be emailed. Download it instead.' };
 
-  const claim = await db.prepare('UPDATE sales_invoices SET sent_at = ?3, sent_to = ?4 WHERE shop = ?1 AND shopify_order_id = ?2 AND sent_at IS NULL')
-    .bind(shop, shopifyOrderId, nowIso, d.customerEmail).run();
-  if (!claim.meta.changes) return already((await getSalesInvoice(db, shop, shopifyOrderId)) ?? row);
+  if (!(await store.claimSalesInvoiceSend(shopifyOrderId, nowIso, d.customerEmail))) {
+    return already((await store.getSalesInvoice(shopifyOrderId)) ?? row);
+  }
 
   const mail = invoiceEmail(d);
   const r = await sendEmail(resendApiKey, {
@@ -404,10 +387,9 @@ export async function sendSalesInvoice(db: D1Database, shop: string, resendApiKe
     tags: [{ name: 'kind', value: 'sales-invoice' }]
   }, fetchImpl);
   if (!r.ok) {
-    await db.prepare('UPDATE sales_invoices SET sent_at = NULL, sent_to = NULL WHERE shop = ?1 AND shopify_order_id = ?2 AND sent_at = ?3')
-      .bind(shop, shopifyOrderId, nowIso).run();
+    await store.releaseSalesInvoiceSend(shopifyOrderId, nowIso);
     return { ok: false, code: 502, error: `The invoice email was not sent: ${r.error}` };
   }
-  await db.prepare('UPDATE sales_invoices SET resend_id = ?3 WHERE shop = ?1 AND shopify_order_id = ?2').bind(shop, shopifyOrderId, r.id).run();
+  await store.setSalesInvoiceResendId(shopifyOrderId, r.id);
   return { ok: true, number: d.invoiceNumber, sentTo: d.customerEmail };
 }

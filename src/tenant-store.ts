@@ -16,6 +16,7 @@ export interface InboundMessageInput {
 }
 import { mergeSupplier, SUPPLIER_STATUSES, type SupplierFacts, type SupplierRow, type SupplierStatus } from './inbox/supplier-register';
 import { isOtherAlertMarker } from './order-alert';
+import type { InvoiceSeller, SalesInvoiceRow } from './sales-invoice';
 
 /** ISO cutoff for the commission clearance hold: an order whose age basis
  *  (placed_at, or its insert timestamp created_at when placed_at is missing, so
@@ -736,6 +737,60 @@ export class TenantStore {
       this.db.prepare(`DELETE FROM cj_tokens WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`UPDATE tenants SET access_token_enc = '', dek_wrapped = '' WHERE shop = ?1`).bind(this.shop)
     ]);
+  }
+
+  // --- sales invoices (src/sales-invoice.ts) ---
+
+  /** Who the sales invoice is from, as the owner entered it; null until set. */
+  getInvoiceSeller(): Promise<InvoiceSeller | null> {
+    return this.db.prepare('SELECT name, address, email FROM sales_invoice_seller WHERE shop = ?1').bind(this.shop).first<InvoiceSeller>();
+  }
+
+  async saveInvoiceSeller(seller: InvoiceSeller, nowIso: string): Promise<void> {
+    await this.db.prepare(
+      `INSERT INTO sales_invoice_seller (shop, name, address, email, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT (shop) DO UPDATE SET name = ?2, address = ?3, email = ?4, updated_at = ?5`
+    ).bind(this.shop, seller.name, seller.address, seller.email, nowIso).run();
+  }
+
+  getSalesInvoice(shopifyOrderId: string): Promise<SalesInvoiceRow | null> {
+    return this.db.prepare(
+      `SELECT shopify_order_id, invoice_number, order_name, issued_at, total, currency, data_json, sent_at, sent_to, resend_id
+       FROM sales_invoices WHERE shop = ?1 AND shopify_order_id = ?2`
+    ).bind(this.shop, shopifyOrderId).first<SalesInvoiceRow>();
+  }
+
+  async listSalesInvoices(): Promise<{ shopify_order_id: string; invoice_number: string; sent_at: string | null; sent_to: string | null }[]> {
+    const res = await this.db.prepare('SELECT shopify_order_id, invoice_number, sent_at, sent_to FROM sales_invoices WHERE shop = ?1')
+      .bind(this.shop).all<{ shopify_order_id: string; invoice_number: string; sent_at: string | null; sent_to: string | null }>();
+    return res.results ?? [];
+  }
+
+  /** Stores the invoice unless the order already has one, or another order
+   *  already holds the number: an invoice on record is never written over. */
+  async insertSalesInvoiceIfNew(r: { shopifyOrderId: string; invoiceNumber: string; orderName: string; issuedAt: string; total: number; currency: string; dataJson: string }): Promise<void> {
+    await this.db.prepare(
+      `INSERT OR IGNORE INTO sales_invoices (shop, shopify_order_id, invoice_number, order_name, issued_at, total, currency, data_json, created_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?5)`
+    ).bind(this.shop, r.shopifyOrderId, r.invoiceNumber, r.orderName, r.issuedAt, r.total, r.currency, r.dataJson).run();
+  }
+
+  /** Marks the invoice as sent, only if it is not marked yet. False means
+   *  another request got there first, so this one must not send. */
+  async claimSalesInvoiceSend(shopifyOrderId: string, atIso: string, to: string): Promise<boolean> {
+    const res = await this.db.prepare('UPDATE sales_invoices SET sent_at = ?3, sent_to = ?4 WHERE shop = ?1 AND shopify_order_id = ?2 AND sent_at IS NULL')
+      .bind(this.shop, shopifyOrderId, atIso, to).run();
+    return (res.meta.changes ?? 0) > 0;
+  }
+
+  /** Gives back a claim whose email failed, so the invoice can be sent again. */
+  async releaseSalesInvoiceSend(shopifyOrderId: string, atIso: string): Promise<void> {
+    await this.db.prepare('UPDATE sales_invoices SET sent_at = NULL, sent_to = NULL WHERE shop = ?1 AND shopify_order_id = ?2 AND sent_at = ?3')
+      .bind(this.shop, shopifyOrderId, atIso).run();
+  }
+
+  async setSalesInvoiceResendId(shopifyOrderId: string, resendId: string): Promise<void> {
+    await this.db.prepare('UPDATE sales_invoices SET resend_id = ?3 WHERE shop = ?1 AND shopify_order_id = ?2').bind(this.shop, shopifyOrderId, resendId).run();
   }
 
   // --- GDPR (Shopify mandatory privacy webhooks) ---

@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import {
   invoiceNumber, buildInvoiceData, renderInvoicePdf, invoiceEmail, validateSeller, pdfBase64,
-  getInvoiceSeller, saveInvoiceSeller, getSalesInvoice, listSalesInvoices, issueSalesInvoice, sendSalesInvoice,
+  listSalesInvoices, issueSalesInvoice, sendSalesInvoice,
   type InvoiceSeller
 } from '../src/sales-invoice';
 import { TenantStore } from '../src/tenant-store';
@@ -160,15 +160,15 @@ describe('validateSeller', () => {
 describe('the invoice record', () => {
   it('needs the seller details first, then is made once and never changes', async () => {
     const { admin, calls } = adminReturning(shopifyOrder());
-    const none = await issueSalesInvoice(env.DB, SHOP, admin, '9001', NOW);
+    const none = await issueSalesInvoice(new TenantStore(env.DB, SHOP), admin, '9001', NOW);
     expect(none.ok).toBe(false);
     if (!none.ok) { expect(none.code).toBe(409); expect(none.error).toMatch(/seller details/); }
     expect(calls.length).toBe(0);
 
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    expect(await getInvoiceSeller(env.DB, SHOP)).toEqual(SELLER);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    expect(await new TenantStore(env.DB, SHOP).getInvoiceSeller()).toEqual(SELLER);
 
-    const first = await issueSalesInvoice(env.DB, SHOP, admin, '9001', NOW);
+    const first = await issueSalesInvoice(new TenantStore(env.DB, SHOP), admin, '9001', NOW);
     expect(first.ok).toBe(true);
     if (!first.ok) return;
     expect(first.created).toBe(true);
@@ -176,8 +176,8 @@ describe('the invoice record', () => {
 
     // A later change of seller details, or of the order, does not rewrite an
     // invoice that already exists; Shopify is not even asked.
-    await saveInvoiceSeller(env.DB, SHOP, { ...SELLER, name: 'Renamed Shop' }, '2026-12-02T00:00:00.000Z');
-    const again = await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder({ totalPriceSet: money('1.00') })).admin, '9001', '2026-12-02T00:00:00.000Z');
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller({ ...SELLER, name: 'Renamed Shop' }, '2026-12-02T00:00:00.000Z');
+    const again = await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder({ totalPriceSet: money('1.00') })).admin, '9001', '2026-12-02T00:00:00.000Z');
     expect(again.ok).toBe(true);
     if (!again.ok) return;
     expect(again.created).toBe(false);
@@ -185,37 +185,37 @@ describe('the invoice record', () => {
     expect(again.row.issued_at).toBe(NOW);
     expect(calls.length).toBe(1);
 
-    expect((await listSalesInvoices(env.DB, SHOP)).get('9001')).toEqual({ number: 'INV-2001', sentAt: null, sentTo: null });
-    expect((await listSalesInvoices(env.DB, 'other.myshopify.com')).size).toBe(0);
+    expect((await listSalesInvoices(new TenantStore(env.DB, SHOP))).get('9001')).toEqual({ number: 'INV-2001', sentAt: null, sentTo: null });
+    expect((await listSalesInvoices(new TenantStore(env.DB, 'other.myshopify.com'))).size).toBe(0);
   });
 
   it('passes on a refusal and stores nothing', async () => {
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    const r = await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder({ displayFinancialStatus: 'PENDING' })).admin, '9002', NOW);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    const r = await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder({ displayFinancialStatus: 'PENDING' })).admin, '9002', NOW);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.code).toBe(409);
-    expect(await getSalesInvoice(env.DB, SHOP, '9002')).toBeNull();
+    expect(await new TenantStore(env.DB, SHOP).getSalesInvoice('9002')).toBeNull();
   });
 
   it('says so when Shopify cannot be read, and stores nothing', async () => {
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    const r = await issueSalesInvoice(env.DB, SHOP, async () => { throw new Error('throttled'); }, '9003', NOW);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    const r = await issueSalesInvoice(new TenantStore(env.DB, SHOP), async () => { throw new Error('throttled'); }, '9003', NOW);
     expect(r.ok).toBe(false);
     if (!r.ok) { expect(r.code).toBe(502); expect(r.error).toMatch(/throttled/); }
-    expect(await getSalesInvoice(env.DB, SHOP, '9003')).toBeNull();
+    expect(await new TenantStore(env.DB, SHOP).getSalesInvoice('9003')).toBeNull();
   });
 
   it('is erased with its order on a customer redact, and with the shop on a shop redact', async () => {
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder()).admin, '9001', NOW);
-    await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder({ name: '#2002' })).admin, '9004', NOW);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder()).admin, '9001', NOW);
+    await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder({ name: '#2002' })).admin, '9004', NOW);
     const store = new TenantStore(env.DB, SHOP);
     await store.redactOrders(['9001']);
-    expect(await getSalesInvoice(env.DB, SHOP, '9001')).toBeNull();
-    expect(await getSalesInvoice(env.DB, SHOP, '9004')).not.toBeNull();
+    expect(await new TenantStore(env.DB, SHOP).getSalesInvoice('9001')).toBeNull();
+    expect(await new TenantStore(env.DB, SHOP).getSalesInvoice('9004')).not.toBeNull();
     await store.redactShop();
-    expect(await getSalesInvoice(env.DB, SHOP, '9004')).toBeNull();
-    expect(await getInvoiceSeller(env.DB, SHOP)).toBeNull();
+    expect(await new TenantStore(env.DB, SHOP).getSalesInvoice('9004')).toBeNull();
+    expect(await new TenantStore(env.DB, SHOP).getInvoiceSeller()).toBeNull();
   });
 });
 
@@ -228,10 +228,10 @@ describe('sending the invoice', () => {
   beforeEach(() => { sent.length = 0; });
 
   it('emails the customer the PDF once, records it, and refuses a second send', async () => {
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder()).admin, '9001', NOW);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder()).admin, '9001', NOW);
 
-    const r = await sendSalesInvoice(env.DB, SHOP, 'key', '9001', '2026-12-01T17:00:00.000Z', resendOk);
+    const r = await sendSalesInvoice(new TenantStore(env.DB, SHOP), 'key', '9001', '2026-12-01T17:00:00.000Z', resendOk);
     expect(r).toEqual({ ok: true, number: 'INV-2001', sentTo: 'buyer@example.com' });
     expect(sent.length).toBe(1);
     expect(sent[0].to).toEqual(['buyer@example.com']);
@@ -241,36 +241,36 @@ describe('sending the invoice', () => {
     expect(att.filename).toBe('INV-2001.pdf');
     expect(atob(att.content).startsWith('%PDF-1.4')).toBe(true);
 
-    const row = (await getSalesInvoice(env.DB, SHOP, '9001'))!;
+    const row = (await new TenantStore(env.DB, SHOP).getSalesInvoice('9001'))!;
     expect(row).toMatchObject({ sent_at: '2026-12-01T17:00:00.000Z', sent_to: 'buyer@example.com', resend_id: 're_123' });
 
-    const second = await sendSalesInvoice(env.DB, SHOP, 'key', '9001', '2026-12-01T18:00:00.000Z', resendOk);
+    const second = await sendSalesInvoice(new TenantStore(env.DB, SHOP), 'key', '9001', '2026-12-01T18:00:00.000Z', resendOk);
     expect(second.ok).toBe(false);
     if (!second.ok) { expect(second.code).toBe(409); expect(second.error).toMatch(/already sent/); }
     expect(sent.length).toBe(1);
   });
 
   it('refuses when there is no invoice yet, or the order has no email address', async () => {
-    const none = await sendSalesInvoice(env.DB, SHOP, 'key', '9001', NOW, resendOk);
+    const none = await sendSalesInvoice(new TenantStore(env.DB, SHOP), 'key', '9001', NOW, resendOk);
     expect(none.ok).toBe(false);
     if (!none.ok) expect(none.code).toBe(404);
 
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder({ email: null })).admin, '9005', NOW);
-    const noEmail = await sendSalesInvoice(env.DB, SHOP, 'key', '9005', NOW, resendOk);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder({ email: null })).admin, '9005', NOW);
+    const noEmail = await sendSalesInvoice(new TenantStore(env.DB, SHOP), 'key', '9005', NOW, resendOk);
     expect(noEmail.ok).toBe(false);
     if (!noEmail.ok) { expect(noEmail.code).toBe(409); expect(noEmail.error).toMatch(/no email address/); }
     expect(sent.length).toBe(0);
   });
 
   it('leaves the invoice unsent when the email fails, so it can be sent again', async () => {
-    await saveInvoiceSeller(env.DB, SHOP, SELLER, NOW);
-    await issueSalesInvoice(env.DB, SHOP, adminReturning(shopifyOrder()).admin, '9001', NOW);
+    await new TenantStore(env.DB, SHOP).saveInvoiceSeller(SELLER, NOW);
+    await issueSalesInvoice(new TenantStore(env.DB, SHOP), adminReturning(shopifyOrder()).admin, '9001', NOW);
     const failing = (async () => new Response(JSON.stringify({ message: 'domain not verified' }), { status: 403 })) as typeof fetch;
-    const r = await sendSalesInvoice(env.DB, SHOP, 'key', '9001', NOW, failing);
+    const r = await sendSalesInvoice(new TenantStore(env.DB, SHOP), 'key', '9001', NOW, failing);
     expect(r.ok).toBe(false);
     if (!r.ok) { expect(r.code).toBe(502); expect(r.error).toMatch(/domain not verified/); }
-    expect((await getSalesInvoice(env.DB, SHOP, '9001'))!.sent_at).toBeNull();
+    expect((await new TenantStore(env.DB, SHOP).getSalesInvoice('9001'))!.sent_at).toBeNull();
   });
 });
 
