@@ -35,12 +35,17 @@ function matchVariant(detail: CjDetail, sku: string, stockFloor: number): { vid:
  * guaranteed to have a warehouse_products row (the pool is culled/refreshed), so
  * without this fallback ~half of live orders would fail to resolve.
  */
-async function resolveLine(store: TenantStore, cj: CjClient, cjPid: string, sku: string, stockFloor: number): Promise<{ vid: string; origin: string } | null> {
+async function resolveLine(store: TenantStore, cj: CjClient, cjPid: string, sku: string, stockFloor: number): Promise<{ vid: string; origin: string; pricedFreightUsd?: number } | null> {
   const wh = await store.getWarehouseProduct(cjPid);
   if (wh) {
     try {
-      const m = matchVariant(JSON.parse(wh.detail) as CjDetail, sku, stockFloor);
-      if (m) return m;
+      const detail = JSON.parse(wh.detail) as CjDetail;
+      const m = matchVariant(detail, sku, stockFloor);
+      // The freight the UK price was built on: quoted at import from the
+      // stored origin to GB (src/proxy/import.ts). Only a figure measured from
+      // the origin this line ships from is carried.
+      const priced = detail.origin === m?.origin && typeof detail.freightUsd === 'number' && Number.isFinite(detail.freightUsd) ? detail.freightUsd : undefined;
+      if (m) return priced === undefined ? m : { ...m, pricedFreightUsd: priced };
     } catch { /* fall through to a live CJ lookup */ }
   }
   const live = await cj.detail(cjPid).catch(() => null);
@@ -96,6 +101,36 @@ const FREIGHT_TOLERANCE_USD = 1;
 function freightLimitUsd(baseUsd: number): number {
   return baseUsd * (1 + FREIGHT_TOLERANCE_RATIO) + FREIGHT_TOLERANCE_USD;
 }
+
+/** What the system allowed for a basket's freight, and where the figure came
+ *  from. Each line counts at the synced route rate, per unit, times its
+ *  quantity - except a UK line whose price was built on a higher freight of
+ *  its own (pricedFreightUsd, quoted at import on the product's own variant):
+ *  that line counts at its priced figure, because its price already carries
+ *  it. The priced figure only ever raises a line, never lowers it below the
+ *  route rate, and it is a UK quote, so it is not used for other countries.
+ *  null = some line has neither figure, so there is nothing to compare with. */
+function allowedFreight(lines: { quantity: number; pricedFreightUsd?: number }[], routeRateUsd: number | null, dest: string): { usd: number | null; from: 'route' | 'priced' | 'mixed' } {
+  if (!lines.length) return { usd: routeRateUsd == null ? null : 0, from: 'route' };
+  let total = 0;
+  let priced = 0;
+  for (const l of lines) {
+    const own = dest === 'GB' ? l.pricedFreightUsd : undefined;
+    const usePriced = own !== undefined && (routeRateUsd == null || own > routeRateUsd);
+    const rate = usePriced ? own : routeRateUsd;
+    if (rate == null) return { usd: null, from: 'route' };
+    if (usePriced) priced++;
+    total += rate * l.quantity;
+  }
+  return { usd: total, from: priced === 0 ? 'route' : priced === lines.length ? 'priced' : 'mixed' };
+}
+
+/** How a freight hold notice names where the allowed-for figure came from. */
+const ALLOWED_FROM_TEXT = {
+  route: 'from the synced rate',
+  priced: 'from the delivery cost its price was built on',
+  mixed: 'from the delivery costs its products were priced on and the synced rate'
+} as const;
 
 /** Consecutive ticks that ended in a freight-unreadable line. The gate-passed
  *  and stock-ok lines a tick writes on its way to the quote say nothing about
@@ -681,6 +716,7 @@ export async function processDueOrders(
       lineItems = JSON.parse(o.line_items_json ?? '[]') as OrderLineItem[];
 
       const products: { vid: string; quantity: number }[] = [];
+      const pricedFreight: (number | undefined)[] = []; // per line, beside products
       const origins: string[] = [];
       for (const li of lineItems) {
         step = 'resolve';
@@ -702,6 +738,7 @@ export async function processDueOrders(
           }
         }
         products.push({ vid: resolved.vid, quantity: li.quantity });
+        pricedFreight.push(resolved.pricedFreightUsd);
         origins.push(resolved.origin);
       }
 
@@ -731,8 +768,11 @@ export async function processDueOrders(
         // used to be one unit of the first line to the default destination,
         // GB, whatever the order was), and it is compared with what the
         // system allowed for: the synced nightly rate for this route, per
-        // unit, times the units ordered - the same rate the delivery
-        // profiles charge and the baked-in freight is priced from. Live
+        // unit, times the units ordered - the rate the delivery profiles
+        // charge - raised, on a UK order, for a line whose price was built
+        // on a higher freight of its own (allowedFreight; 2026-12-02 sweep:
+        // the route rate is one light representative variant, so heavier
+        // products were held on every order). Live
         // above that by more than the tolerance holds the order before
         // anything is sent to the supplier. A released hold approved the
         // figure that hold showed: it books while the live cost is within
@@ -774,7 +814,8 @@ export async function processDueOrders(
           continue;
         }
         const route = await store.getLogisticsRoute(origin, dest, resolveLogistics(cfg.fulfil).stalenessHours, clock());
-        const allowedUsd = route?.freight_cost_usd != null ? route.freight_cost_usd * units : null;
+        const allowed = allowedFreight(products.map((p, i) => ({ quantity: p.quantity, pricedFreightUsd: pricedFreight[i] })), route?.freight_cost_usd ?? null, dest);
+        const allowedUsd = allowed.usd;
         const quotedDetail = freightQuotedDetail(origin, dest, units, live, allowedUsd);
         await store.addOrderEvent(o.shopify_order_id, 'freight-quoted', quotedDetail);
         const overAllowed = allowedUsd == null || live.priceUsd > freightLimitUsd(allowedUsd);
@@ -793,7 +834,7 @@ export async function processDueOrders(
             const channel = `${live.name}, ${live.days} days`;
             let notice: OwnerAlert;
             if (!released) {
-              const against = allowedUsd == null ? `and there is no synced ${origin}->${dest} rate to check it against` : `against ${usd(allowedUsd)} allowed for from the synced rate`;
+              const against = allowedUsd == null ? `and there is no synced ${origin}->${dest} rate to check it against` : `against ${usd(allowedUsd)} allowed for ${ALLOWED_FROM_TEXT[allowed.from]}`;
               notice = {
                 subject: allowedUsd == null ? `Order ${name}: the supplier's delivery cost could not be compared` : `Order ${name}: the supplier's delivery cost is above what was allowed for`,
                 text: `Order ${name} is held. The supplier quotes ${usd(live.priceUsd)} (${channel}) to deliver its ${basket}, ${against}. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.`
