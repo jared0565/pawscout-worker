@@ -53,7 +53,7 @@ Rules the code must follow:
 - `freightForVariant`: `variantFreightUsd[vid]` when it is a finite number `>= 0`, else `freightUsd` when finite `>= 0`, else `undefined`.
 - `withVariantFreight`: each variant gets `freightUsd: freightForVariant(detail, v.vid)` (key omitted when undefined).
 - `setVariantFreight` replaces, never merges: `variantFreightUsd` = `figures` restricted to vids present in `detail.variants`; when that is non-empty, `freightUsd` = its max, otherwise `freightUsd` and `variantFreightUsd` are left as they were. `freightQuotedAt` is set only when `quotedAt` is given.
-- `quoteVariantFreight` walks variants sorted by `sellPriceUsd` ascending, skips `vid` empty or `'default'` and vids already in `known`, stops at `maxQuotes` new attempts or when `canSpend()` is false, calls `pause(CJ_CALL_GAP_MS)` before every call except the first, calls `cj.freightEstimate(vid, origin, 'GB')`, records `priceUsd` for a non-null answer, and counts a null or a throw in `failed`. Default `pause` is a real `setTimeout`.
+- `quoteVariantFreight` walks variants sorted by `sellPriceUsd` ascending, skips `vid` empty or `'default'` and vids already in `known`, stops at `maxQuotes` new attempts or when `canSpend()` is false, calls `pause(CJ_CALL_GAP_MS)` before EVERY call (callers usually made a CJ call just before, such as `originsByPid`, and admission's `spend` must count each quote), calls `cj.freightEstimate(vid, origin, 'GB')`, records `priceUsd` for a non-null answer, and counts a null or a throw in `failed`. Default `pause` is a real `setTimeout`.
 
 - [ ] **Step 1: Write the failing tests** in `tests/variant-freight.test.ts` (pure, no D1 needed for this task's describe block):
 
@@ -81,7 +81,7 @@ describe('quoteVariantFreight', () => {
   it('quotes real sizes cheapest first, skips default and known, counts failures', async () => { /* variants c(9), a(2), default, b(5); known {b}; cj fails on c; expect calls ['a','c'], quotes {a}, failed 1 */ });
   it('stops at maxQuotes', async () => { /* 5 sizes, maxQuotes 3 -> 3 calls */ });
   it('stops when canSpend says no', async () => { /* canSpend false after 1 call -> 1 call */ });
-  it('pauses between calls, not before the first', async () => { /* 3 sizes -> pause called 2 times with 1100 */ });
+  it('pauses before every call', async () => { /* 3 sizes -> pause called 3 times with 1100 */ });
 });
 ```
 
@@ -240,7 +240,7 @@ Changes (spec 4):
   - `origin backfill quotes every size`.
 - [ ] **Step 2: Run** `npx vitest run tests/import.test.ts tests/jobs.test.ts tests/warehouse-freight.test.ts`. Expected: new tests FAIL.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the same command. Expected: PASS.
+- [ ] **Step 4: Run** the same command plus every suite that drives `confirmAndImport` (refill, seed lanes, `sourcing-inquiry-import`). Expected: PASS. Existing tests WILL need updating: multi-size fixtures now make one quote per size and get `freightUsd` as the highest size figure, not the first. Update any assertion on a single freight call or the first-size figure, and pass `pause: async () => undefined` from every test caller of `confirmAndImport` so the real 1.1 s gap does not turn into vitest timeouts.
 - [ ] **Step 5: Commit** `feat(pricing): import, admission and preview price each size on its own freight`
 
 ---
@@ -325,7 +325,7 @@ The no-market branch, in order (spec 7):
 1. Below landed cost: `drop`, unchanged.
 2. Every sellable size has `rulePriceGbp > 0`:
    - Cost-plus clears the floor (`worstAtRule >= floor`): set every size to its `rulePriceGbp`. When no size moves by `REPRICE_DEADBAND_GBP` (0.5), return `keep` with reason `already at our cost-plus price, net >= GBP <floor>/unit (no market data)`. Otherwise return `reprice` with reason `<raise|lower> to our cost-plus price GBP <min target> (no market data - our standard markup on real cost), net >= GBP <floor>/unit`; the direction compares the min target with the current from-price.
-   - Cost-plus cannot clear the floor: `keep` when `worstNow >= floor` (reason: net clears the floor at its current price and the cost-plus price would not), else `flag` (existing reason). Decided here, not in the spec: lowering a price that clears the floor to one that does not would break the floor guard the spec keeps.
+   - Cost-plus cannot clear the floor: `keep` when `worstNow >= floor` (reason: net clears the floor at its current price and the cost-plus price would not), else `flag` (existing reason). **OWNER QUESTION, open (asked 2026-12-02):** the spec says "a cost-plus price that cannot clear the floor is still a flag"; this keeps a product whose CURRENT price clears the floor instead of flagging it. Do not start this task until the owner answers; if the answer is "flag", this bullet becomes `flag` in both cases.
 3. No cost-plus price available: `keep` when `worstNow >= floor`, else `flag`, unchanged.
 
 - [ ] **Step 1: Update and add tests**
