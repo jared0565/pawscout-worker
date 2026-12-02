@@ -1,4 +1,4 @@
-import type { AffiliateMode, ScreenFacts, ScreenVerdict, ThreadRow, MessageRow } from './types';
+import type { AffiliateMode, ScreenFacts, ScreenVerdict, ThreadRow, MessageRow, DraftMeta } from './types';
 import { applySalutation, renderReplyHtml, applyFooter, draftReply, buildDraftTranscript, openInboundTexts, greetingName } from './draft';
 import { threadFilesFor } from './attachments';
 import { stripQuotedReply } from './quote';
@@ -1519,6 +1519,30 @@ export async function maybePartnershipDraft(
     // the holding ack, so nothing that was not pointed at the form is moved.
     const pointedAtForm = got.messages.some((m) => m.direction === 'outbound' && (m.body_text ?? '').includes(AFFILIATE_APPLY_URL));
     const askedByEmail = got.messages.some((m) => m.direction === 'outbound' && (m.body_text ?? '').includes(QUALIFYING_MARKER));
+    // The stage is written when the first reply is DRAFTED, not when it is
+    // sent. A sender who writes again before that draft goes out has received
+    // nothing: nobody is reviewing anything, and the holding ack below would
+    // tell them otherwise (thread 62b8651d, 2026-11-28 and 11-30: a cold pitch
+    // was told "your application is still in review"). Their first reply is
+    // still owed, so the draft that was replaced is put up again, unchanged.
+    // HITL + owner alert. Only when a replaced funnel draft exists: a row with
+    // no such draft (test-seeded, or legacy) keeps the behaviour below.
+    const nothingSent = !got.messages.some((m) => m.direction === 'outbound');
+    if (applicant.stage === 'passed_to_form' && pool === 'none' && nothingSent) {
+      const unsent = await store.getLatestSupersededDraft(thread.id);
+      if (unsent && unsent.model === 'partnership-screen' && unsent.body_text) {
+        let meta: DraftMeta | undefined;
+        try { meta = unsent.meta_json ? (JSON.parse(unsent.meta_json) as DraftMeta) : undefined; } catch { meta = undefined; }
+        const draftId = await store.insertDraft({
+          threadId: thread.id, bodyText: unsent.body_text, bodyHtml: renderReplyHtml(unsent.body_text),
+          confidence: null, quotesPriceOrder: false, holdReasons: ['first_reply_never_sent'], model: 'partnership-screen', status: 'pending',
+          ...(meta ? { meta } : {}),
+        });
+        await maybeAlertOwner(env, cfg, thread.shop, thread,
+          'This sender wrote again before our first reply was sent - that first reply is ready again for your review.', 'affiliate', _fetchImpl);
+        return { draftId, send: false };
+      }
+    }
     if (applicant.stage === 'passed_to_form' && pool === 'none' && pointedAtForm && !askedByEmail) {
       const touched = await insertTouched('signup_invite', buildSignupInvite(name, { rateAbove, offPlatform: offPlatformNow }), { startAtSecond: true });
 

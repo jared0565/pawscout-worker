@@ -255,7 +255,7 @@ What the labels mean:
 | `awaiting-payment-emailed` | The email asking you to pay that supplier order was sent and the provider accepted it. |
 | `awaiting-payment-email-failed` | Sending that email failed. It is not retried; the console's banner still lists the order. The provider's own error text is never copied here (it is in PawScout's logs). |
 | `paid` | PawScout paid the supplier order. |
-| `tracking-found` | A tracking number arrived from the supplier. |
+| `tracking-found` | A tracking number arrived from the supplier. With the detail `the supplier has not dispatched it yet`, the supplier gave the number while it still showed the order as not shipped: PawScout does not write it into Shopify yet, because that would tell the customer the parcel is on its way before it has left. It looks again every 15 minutes and writes the number once the supplier shows the order as shipped. The Pay at CJ link next to an `awaiting-payment` order, and the link in the banner and in the awaiting-payment email, open the supplier's list of orders waiting for payment. |
 | `tracking-written` | That tracking number was written into Shopify successfully. |
 | `tracking-write-failed` | Writing that tracking number into Shopify failed. The detail is always the same fixed phrase, `write to Shopify failed`: the trail never copies Shopify's own error text. The actual reason is in the alert email you get after four failures in a row, and in PawScout's own logs. |
 | `cancel-received` | Shopify told PawScout this order was cancelled. |

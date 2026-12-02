@@ -473,10 +473,10 @@ export function awaitingPaymentEmailBody(n: AwaitingPaymentNotice): { text: stri
     };
   }
   return {
-    text: `Order ${n.orderName}${money} has been created in CJ and is awaiting your payment.\n\nCJ order id: ${n.cjOrderId}\n\nPay it in CJ at https://app.cjdropshipping.com to start fulfilment. PawScout cannot see a payment you make by hand, so the order stays in this list until its tracking number arrives. Tracking will sync back to Shopify automatically.`,
+    text: `Order ${n.orderName}${money} has been created in CJ and is awaiting your payment.\n\nCJ order id: ${n.cjOrderId}\n\nPay it in CJ at ${CJ_PAY_URL} to start fulfilment. PawScout cannot see a payment you make by hand, so the order stays in this list until its tracking number arrives. Tracking will sync back to Shopify automatically.`,
     html: `<p>Order <strong>${n.orderName}</strong>${money} has been created in CJ and is <strong>awaiting your payment</strong>.</p>`
       + `<p>CJ order id: <strong>${n.cjOrderId}</strong></p>`
-      + `<p>Pay it in CJ at <a href="https://app.cjdropshipping.com">app.cjdropshipping.com</a> to start fulfilment. PawScout cannot see a payment you make by hand, so the order stays in this list until its tracking number arrives. Tracking will sync back to Shopify automatically.</p>`
+      + `<p>Pay it in CJ on <a href="${CJ_PAY_URL}">its list of orders waiting for payment</a> to start fulfilment. PawScout cannot see a payment you make by hand, so the order stays in this list until its tracking number arrives. Tracking will sync back to Shopify automatically.</p>`
   };
 }
 
@@ -1055,6 +1055,18 @@ export async function processDueOrders(
 }
 
 /** Poll submitted CJ orders; when a tracking number appears, write it to Shopify and mark fulfilled. */
+/** The supplier's own statuses for an order that has not left its warehouse
+ *  (CJ order status list: CREATED, IN_CART, UNPAID, UNSHIPPED come before
+ *  SHIPPED and DELIVERED). */
+const BEFORE_DISPATCH = new Set(['CREATED', 'IN_CART', 'UNPAID', 'UNSHIPPED']);
+export function supplierNotYetDispatched(status: string | null | undefined): boolean {
+  return BEFORE_DISPATCH.has(String(status ?? '').trim().toUpperCase());
+}
+
+/** Where the owner pays a supplier order by hand: CJ's list of orders that
+ *  wait for payment (address confirmed by the owner, 2026-12-01). */
+export const CJ_PAY_URL = 'https://cjdropshipping.com/mine/dropshipping/orderList?orderType=3&childType=1';
+
 export async function pollTracking(
   store: TenantStore,
   cj: CjClient,
@@ -1081,9 +1093,21 @@ export async function pollTracking(
       // same order every 15 minutes, and re-writing this on every poll would spam
       // the trail with no new information.
       const events = await store.listOrderEvents(o.shopify_order_id);
+      // The supplier hands out the tracking number when the label is made,
+      // which can be days before the parcel leaves. Writing it to Shopify
+      // fulfils the order and emails the customer "your order is on its way"
+      // (#1004, 2026-12-01: emailed while the supplier still showed it
+      // unshipped, with a number the carrier did not know yet). So a number
+      // on an order the supplier itself says has not left is noted once and
+      // not written; the next poll looks again. Only the supplier's known
+      // before-dispatch statuses hold it: any other answer, or none, is
+      // written as before, so an order can never be stuck on a status this
+      // code has not seen.
+      const waiting = supplierNotYetDispatched(detail.status);
       if (!events.some((ev) => ev.kind === 'tracking-found')) {
-        await store.addOrderEvent(o.shopify_order_id, 'tracking-found');
+        await store.addOrderEvent(o.shopify_order_id, 'tracking-found', waiting ? 'the supplier has not dispatched it yet' : null);
       }
+      if (waiting) continue;
 
       const url = trackingUrlFor(detail.trackNumber, detail.trackUrl);
       try {

@@ -2608,6 +2608,12 @@ export class TenantStore {
     return this.db.prepare(`SELECT * FROM inbox_drafts WHERE shop = ?1 AND thread_id = ?2 AND status = 'pending' ORDER BY created_at DESC LIMIT 1`).bind(this.shop, threadId).first<DraftRow>();
   }
 
+  /** The newest draft of the thread that was replaced before anyone sent it
+   *  (the sender wrote again first). Null when there is none. */
+  getLatestSupersededDraft(threadId: string): Promise<DraftRow | null> {
+    return this.db.prepare(`SELECT * FROM inbox_drafts WHERE shop = ?1 AND thread_id = ?2 AND status = 'superseded' ORDER BY created_at DESC LIMIT 1`).bind(this.shop, threadId).first<DraftRow>();
+  }
+
   getDraft(draftId: string): Promise<DraftRow | null> {
     return this.db.prepare(`SELECT * FROM inbox_drafts WHERE shop = ?1 AND id = ?2`).bind(this.shop, draftId).first<DraftRow>();
   }

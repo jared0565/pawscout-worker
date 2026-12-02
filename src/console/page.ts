@@ -955,7 +955,9 @@ async function loadOrders(){
       if(awaiting.length){
         var ids=awaiting.map(function(o){return esc(o.cj||o.name||o.id);}).join(', ');
         banner.className='msg no'; banner.style.display='';
-        banner.textContent='⚠ '+awaiting.length+' order(s) have a CJ order that PawScout has not paid: '+ids+'. Pay any you have not paid yet in app.cjdropshipping.com, then press I paid this next to it. PawScout cannot see a payment you make by hand until you tell it, so check its state at the supplier before you pay. Tracking will sync back automatically.';
+        banner.textContent='⚠ '+awaiting.length+' order(s) have a CJ order that PawScout has not paid: '+ids+'. Pay any you have not paid yet at CJ, then press I paid this next to it. PawScout cannot see a payment you make by hand until you tell it, so check its state at the supplier before you pay. Tracking will sync back automatically. ';
+        var pay=document.createElement('a'); pay.href=CJ_PAY_URL; pay.target='_blank'; pay.rel='noopener'; pay.textContent='Open the CJ orders waiting for payment';
+        banner.appendChild(pay);
       } else { banner.style.display='none'; banner.textContent=''; }
     }
     if(!r.orders.length){ list.innerHTML=''; setMsg('ordmsg','No orders yet.','muted'); return; }
@@ -991,6 +993,9 @@ function orderStatusLabel(o){
   if(o.status==='cancelled'&&o.cjGone) return 'cancelled · supplier order removed at CJ';
   return (o.status==='awaiting-payment'&&o.ownerPaidAt)?'paid by you, waiting for tracking':o.status;
 }
+// CJ's list of orders that wait for payment, where the owner pays by hand.
+// The same address as CJ_PAY_URL in src/fulfil-run.ts.
+var CJ_PAY_URL='https://cjdropshipping.com/mine/dropshipping/orderList?orderType=3&childType=1';
 function orderRowActions(o){
   // An error row is retried the same way a held one is released: a retry
   // cannot order twice, because the supplier refuses a repeated order number
@@ -999,7 +1004,7 @@ function orderRowActions(o){
   if(o.status==='queued') return '<button class="ghost" data-act="cancel" data-id="'+esc(o.id)+'">Cancel</button>';
   if(o.status==='awaiting-payment'&&o.cj){
     if(o.ownerPaidAt) return '<button class="ghost" data-act="unpaid" data-id="'+esc(o.id)+'">Not paid after all</button>';
-    return '<button class="ghost" data-act="paid" data-id="'+esc(o.id)+'">I paid this</button>';
+    return '<a href="'+esc(CJ_PAY_URL)+'" target="_blank" rel="noopener">Pay at CJ</a> <button class="ghost" data-act="paid" data-id="'+esc(o.id)+'">I paid this</button>';
   }
   // A cancelled order can still have a supplier order at CJ, recorded or not
   // (#1002 was never recorded); the server asks CJ whether it can be deleted.
