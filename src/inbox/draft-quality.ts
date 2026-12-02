@@ -198,6 +198,31 @@ export function supplierAsksOwed(
   };
 }
 
+// A sentence that ASKS something: a question mark, or an opener that asks.
+// "We have your website on file" is a statement and is never removed.
+const ASK_OPENER = /^(?:could|can|please|do you|would|will you|may we)\b/i;
+function isAskSentence(s: string): boolean { return s.includes('?') || ASK_OPENER.test(s.trim()); }
+
+/**
+ * Design 2026-12-02 (supplier sender memory): the mirror of appendSupplierAsks.
+ * A sentence asking for the link, or about dropshipping, when that is not owed
+ * (they told us on some thread, or we already asked) is removed. Every other
+ * sentence is kept as written, a paragraph left empty goes, and a paragraph
+ * with nothing removed is returned unchanged. Pure.
+ */
+export function stripUnowedSupplierAsks(bodyText: string, owed: SupplierOwed): string {
+  const unowed = (s: string) => isAskSentence(s) && ((!owed.link && asksSupplierLink(s)) || (!owed.dropship && asksDropship(s)));
+  const paragraphs = bodyText.split(/\n{2,}/);
+  const kept: string[] = [];
+  for (const p of paragraphs) {
+    const sentences = sentenceSpans(p).map((sp) => p.slice(sp.start, sp.end));
+    if (!sentences.some(unowed)) { kept.push(p); continue; }
+    const rest = sentences.filter((s) => !unowed(s)).join(' ');
+    if (rest.trim()) kept.push(rest);
+  }
+  return kept.join('\n\n');
+}
+
 /** Deterministic backstop: the fixed question for each owed ask the draft still
  *  lacks after the revisions, as a closing paragraph. Asking commits us to nothing. */
 export function appendSupplierAsks(bodyText: string, owed: SupplierOwed): string {
@@ -534,6 +559,10 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
     if (ctx.supplierOwes.dropship && !asksDropship(bodyText)) asks.push('ask whether they offer dropshipping, meaning sending single orders directly to our customers');
     if (asks.length) {
       issues.push(`This supplier has not told us this yet and we have not asked. Keep the reply as it is and add a short question to ${asks.join(', and ')}. Ask nothing else and promise nothing.`);
+    }
+    // Design 2026-12-02: the reverse, a question that is no longer owed.
+    if (stripUnowedSupplierAsks(bodyText, ctx.supplierOwes) !== bodyText) {
+      issues.push('This supplier has already told us their website or store link, or whether they dropship, or we have already asked, so do not ask again. Remove that question and keep the rest of the reply as it is.');
     }
   }
   if (ctx.supplierLane && ctx.offNiche && invitesFiles(bodyText)) {

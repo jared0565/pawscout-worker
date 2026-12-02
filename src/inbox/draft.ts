@@ -6,16 +6,18 @@ import type { AttachmentRow, DraftResult, MessageRow } from './types';
 import { FILE_SKIP_LABELS, FILES_PROMPT_SENTENCE } from './attachments';
 import { SHARED_SCAFFOLDING, STORE_FACTS, COMMERCIAL_GUARDRAILS, OUTPUT_CONTRACT } from './agents/scaffolding';
 import type { CategoryAgent, Grounding } from './agents/types';
-import { refineUntilClean, asksDoYouDeliver, supplierAsksOwed, appendSupplierAsks, fileAsksOwed, appendFileAsks, collapseRepeatedThanks, sentenceSpans, type DraftQualityContext, type FileContext } from './draft-quality';
+import { refineUntilClean, asksDoYouDeliver, supplierAsksOwed, appendSupplierAsks, stripUnowedSupplierAsks, fileAsksOwed, appendFileAsks, collapseRepeatedThanks, sentenceSpans, type DraftQualityContext, type FileContext } from './draft-quality';
 import { stripQuotedReply } from './quote';
 import { eventFacts } from './event-facts';
 import type { AdminGraphql } from '../shopify-admin';
 import { readingPromptBlock, type ThreadReading } from './thread-read';
 import { supplierFactsFor, type SupplierRow } from './supplier-register';
-import { isOffNicheGrounding } from './agents/supplier';
+import { isOffNicheGrounding, supplierTouchOf } from './agents/supplier';
 
 const DRAFT_MAX_WORDS = 110; // conciseness ceiling: a warm courtesy wrapper + a grounded answer
 export const OFF_NICHE_MAX_WORDS = 40; // an off-niche supplier gets a short acknowledgement (design 2026-11-14, 8.2)
+export const SUPPLIER_FOLLOW_UP_MAX_WORDS = 60; // a supplier we replied to before: only what is new (design 2026-12-02)
+export const SUPPLIER_CLOSE_MAX_WORDS = 40;     // the final close to a supplier address (design 2026-12-02)
 // Lanes that meet buyers (owner rule 2026-09-21): the basket delivery sentence is asked of these only.
 const BUYING_LANES: ReadonlySet<string> = new Set(['lead', 'wholesale-b2b', 'product-question']);
 
@@ -506,11 +508,18 @@ export async function draftReply(
   // file sentences, no catalogue invitation, and at most 40 words.
   const offNiche = supplierLane && isOffNicheGrounding(grounding);
   const facts = supplierFactsFor(input.reading?.supplier, input.supplierRow);
-  const supplierOwes = supplierLane
-    ? supplierAsksOwed(facts && offNiche ? { ...facts, nicheFit: 'off-niche' } : facts, input.contactOutbound ?? input.priorOutbound)
-    : undefined;
+  // Design 2026-12-02: the touch (first, follow-up, final close) counts our sent
+  // replies to the ADDRESS on every thread. The final close asks nothing at all.
+  const touch = supplierLane ? supplierTouchOf(grounding) : 'first';
+  const supplierOwes = !supplierLane ? undefined
+    : touch === 'final_close' ? { link: false, dropship: false }
+    : supplierAsksOwed(facts && offNiche ? { ...facts, nicheFit: 'off-niche' } : facts, input.contactOutbound ?? input.priorOutbound);
+  const maxWords = offNiche ? OFF_NICHE_MAX_WORDS
+    : touch === 'final_close' ? SUPPLIER_CLOSE_MAX_WORDS
+    : touch === 'follow_up' ? SUPPLIER_FOLLOW_UP_MAX_WORDS
+    : DRAFT_MAX_WORDS;
   const files = input.files && offNiche ? { ...input.files, offNiche: true } : input.files;
-  const qctx: DraftQualityContext = { maxWords: offNiche ? OFF_NICHE_MAX_WORDS : DRAFT_MAX_WORDS, askedDelivery: asksDoYouDeliver(latest), priorOutbound: input.priorOutbound, customerText: latest, buyingLane: BUYING_LANES.has(agent.category), supplierLane, supplierOwes, offNiche, files, openText: latest };
+  const qctx: DraftQualityContext = { maxWords, askedDelivery: asksDoYouDeliver(latest), priorOutbound: input.priorOutbound, customerText: latest, buyingLane: BUYING_LANES.has(agent.category), supplierLane, supplierOwes, offNiche, files, openText: latest };
   const refined = await refineUntilClean(
     result.value,
     (prev, issues) => reviseDraft(llm, store, chain, agent, grounding, guidance, latest, baseUser, prev.bodyText, issues, shippingFact, eventFact, input.recall, input.reading),
@@ -523,7 +532,7 @@ export async function draftReply(
   // arrived, or arrived and refused, that the revisions still left out), then
   // one thank-you at the top, short paragraphs, and the greeting last.
   let body = stripTrailingSignoff(refined.bodyText);
-  if (supplierOwes) body = appendSupplierAsks(body, supplierOwes);
+  if (supplierOwes) body = stripUnowedSupplierAsks(appendSupplierAsks(body, supplierOwes), supplierOwes);
   const fileOwed = fileAsksOwed(files, latest);
   if (fileOwed.missing || fileOwed.refused) body = appendFileAsks(body, fileOwed);
   body = paragraphize(collapseRepeatedThanks(body));
