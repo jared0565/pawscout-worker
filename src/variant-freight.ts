@@ -1,4 +1,7 @@
 import type { CjClient, CjDetail, CjVariant } from './cj';
+import type { TenantStore } from './tenant-store';
+import type { TenantConfig } from './types';
+import { routeFreightUsd } from './sourcing/lane-route';
 
 /**
  * Per-size delivery cost (Build 2 pricing sync, spec 2026-12-02-pricing-sync-design.md).
@@ -84,4 +87,69 @@ export async function quoteVariantFreight(
     }
   }
   return { quotes, failed };
+}
+
+/** Six hours: a quote only needs to span a preview (or inbox offer) to its import. */
+export const VARIANT_FREIGHT_CACHE_DAYS = 0.25;
+/** A product page opened from a search card quotes at most this many sizes (about 3 s). */
+export const PREVIEW_MAX_QUOTES = 3;
+/** An inbox offer quotes at most this many sizes per item. */
+export const OFFER_MAX_QUOTES = 3;
+
+const cacheKey = (pid: string, origin: string) => `vfreight:${pid}:${origin}`;
+
+/**
+ * Every per-size figure known for `detail` from `origin`: the stored figures
+ * (only when they were measured from the same origin), the short cache shared by
+ * preview, inbox offers and import, and fresh quotes for the rest (up to
+ * `maxQuotes`). New quotes are written back to the cache.
+ */
+export async function cachedVariantFreight(
+  store: TenantStore,
+  cj: Pick<CjClient, 'freightEstimate'>,
+  detail: CjDetail,
+  origin: string,
+  opts: { maxQuotes?: number; pause?: (ms: number) => Promise<void> } = {}
+): Promise<Record<string, number>> {
+  const key = cacheKey(detail.pid, origin);
+  let cached: Record<string, number> = {};
+  try {
+    const raw = await store.getSearchCache(key);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        for (const [vid, usd] of Object.entries(parsed as Record<string, unknown>)) if (usable(usd)) cached[vid] = usd;
+      }
+    }
+  } catch { cached = {}; } // an unreadable cache is just a miss
+  const stored = detail.origin === origin ? detail.variantFreightUsd ?? {} : {};
+  const known = { ...cached, ...stored };
+  const { quotes } = await quoteVariantFreight(cj, detail.variants, origin, { known, maxQuotes: opts.maxQuotes, pause: opts.pause });
+  if (Object.keys(quotes).length) {
+    try { await store.putSearchCache(key, JSON.stringify({ ...cached, ...quotes }), VARIANT_FREIGHT_CACHE_DAYS); } catch { /* cache only */ }
+  }
+  return { ...known, ...quotes };
+}
+
+/**
+ * The detail priced per size from `origin`: each quoted size on its own figure,
+ * an unquoted size on the highest quoted one (via `freightUsd`). With no size
+ * quoted, the synced route rate from `origin` to GB stands in when the detail has
+ * no freight of its own; with neither, the detail prices as it did before.
+ */
+export async function freightedDetail(
+  store: TenantStore,
+  cj: Pick<CjClient, 'freightEstimate'>,
+  cfg: TenantConfig,
+  detail: CjDetail,
+  origin: string,
+  opts: { maxQuotes?: number; pause?: (ms: number) => Promise<void> } = {}
+): Promise<CjDetail> {
+  const figures = await cachedVariantFreight(store, cj, detail, origin, opts);
+  if (Object.keys(figures).length) return setVariantFreight({ ...detail, origin }, figures);
+  // Size figures measured from another warehouse never price this origin.
+  const base: CjDetail = { ...detail, origin };
+  if (detail.origin !== origin) delete base.variantFreightUsd;
+  const freightUsd = detail.freightUsd ?? await routeFreightUsd(store, cfg, origin);
+  return freightUsd === undefined ? base : { ...base, freightUsd };
 }

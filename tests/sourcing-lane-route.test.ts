@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
-import { laneRouteFor, overseasClickPlan, overseasFlag } from '../src/sourcing/lane-route';
+import { laneRouteFor, overseasClickPlan, overseasFlag, routeFreightUsd } from '../src/sourcing/lane-route';
 import type { CjClient, CjDetail } from '../src/cj';
 import { allowedOriginsFor, inquiryWarehouses } from '../src/local-markets';
 import { resolveLogistics, doorToDoorBand, formatBand } from '../src/logistics';
@@ -16,6 +16,18 @@ async function seededStore() {
   await store.upsertLogisticsRoute({ from: 'GB', to: 'GB', channel: 'UK Local', transitMin: 1, transitMax: 3, agingRaw: '1-3', repVid: 'v1', freightCostUsd: 3 });
   return store;
 }
+
+describe('routeFreightUsd (route-rate fallback)', () => {
+  it('reads the fresh route row from the origin to GB', async () => {
+    const store = await seededStore();
+    expect(await routeFreightUsd(store, CFG, 'CN')).toBe(4);
+    expect(await routeFreightUsd(store, CFG, 'GB')).toBe(3);
+  });
+  it('is undefined with no route row', async () => {
+    const store = await seededStore();
+    expect(await routeFreightUsd(store, CFG, 'US')).toBeUndefined();
+  });
+});
 
 describe('allowedOriginsFor', () => {
   it('admits the lane plus CN while the lane is transitional, normalising UK to GB', () => {

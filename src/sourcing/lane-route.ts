@@ -53,13 +53,14 @@ export async function laneRouteFor(
 }
 
 /**
- * The freight an overseas card is priced with: the CN -> GB route row, because
- * the store price is set on the CN -> GB quote at import. Undefined without a
- * fresh row (the card then shows the product cost only, as before).
+ * The synced route rate from `origin` to `dest` (GB by default): the measured
+ * freight of the cj_logistics row. The fallback when no size of a product can be
+ * quoted (pricing sync, spec 4) and the figure overseas cards are gated and priced
+ * with. Undefined without a fresh row.
  */
-export async function overseasCardFreightUsd(store: TenantStore, cfg: TenantConfig): Promise<number | undefined> {
+export async function routeFreightUsd(store: TenantStore, cfg: TenantConfig, origin: string, dest = 'GB'): Promise<number | undefined> {
   const l = resolveLogistics(cfg.fulfil);
-  return (await store.getLogisticsRoute('CN', 'GB', l.stalenessHours))?.freight_cost_usd ?? undefined;
+  return (await store.getLogisticsRoute(origin, dest, l.stalenessHours))?.freight_cost_usd ?? undefined;
 }
 
 /**
@@ -126,6 +127,6 @@ export async function overseasClickPlan(
     localWarehouses: route.overseas ? inquiryWarehouses(cc) : localWarehousesFor(cc),
     detail: live,
     delivery: { overseas: route.overseas, days: route.days },
-    ...(route.overseas ? { previewFreightUsd: await overseasCardFreightUsd(store, cfg) } : {}),
+    ...(route.overseas ? { previewFreightUsd: await routeFreightUsd(store, cfg, 'CN') } : {}),
   };
 }

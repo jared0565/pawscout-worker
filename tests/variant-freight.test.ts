@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
-import { freightForVariant, withVariantFreight, setVariantFreight, quoteVariantFreight, CJ_CALL_GAP_MS } from '../src/variant-freight';
+/// <reference types="@cloudflare/vitest-plugin" />
+import { describe, it, expect, beforeEach } from 'vitest';
+import { env, applyD1Migrations } from 'cloudflare:test';
+import { freightForVariant, withVariantFreight, setVariantFreight, quoteVariantFreight, cachedVariantFreight, freightedDetail, CJ_CALL_GAP_MS } from '../src/variant-freight';
+import { TenantStore } from '../src/tenant-store';
+import { DEFAULT_FULFIL, DEFAULT_FLOORS, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail } from '../src/cj';
 
 const PRICES = [2, 5, 9, 11, 13, 17];
@@ -99,5 +103,74 @@ describe('quoteVariantFreight', () => {
     await quoteVariantFreight(cjFake(calls), detail2('a', 'b', 'c').variants, 'CN', { pause: async (ms: number) => { gaps.push(ms); } });
     expect(gaps).toEqual([CJ_CALL_GAP_MS, CJ_CALL_GAP_MS, CJ_CALL_GAP_MS]);
     expect(CJ_CALL_GAP_MS).toBe(1100);
+  });
+});
+
+describe('cachedVariantFreight and freightedDetail (D1)', () => {
+  beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
+  const store = () => new TenantStore(env.DB, 'a.myshopify.com');
+  const CFG = { fulfil: DEFAULT_FULFIL, floors: DEFAULT_FLOORS } as unknown as TenantConfig;
+
+  it('cachedVariantFreight reuses a cached quote instead of calling CJ', async () => {
+    const s = store();
+    const calls: string[] = [];
+    const first = await cachedVariantFreight(s, cjFake(calls, (vid) => (vid === 'a' ? 2 : 6)), detail2('a', 'b'), 'CN', { pause: noPause });
+    expect(first).toEqual({ a: 2, b: 6 });
+    expect(calls).toHaveLength(2);
+    const again: string[] = [];
+    const second = await cachedVariantFreight(s, cjFake(again), detail2('a', 'b'), 'CN', { pause: noPause });
+    expect(again).toHaveLength(0);
+    expect(second).toEqual({ a: 2, b: 6 });
+  });
+
+  it('cachedVariantFreight ignores stored figures from another origin', async () => {
+    const calls: string[] = [];
+    const d = { ...detail2('a'), origin: 'GB', variantFreightUsd: { a: 1 } };
+    const out = await cachedVariantFreight(store(), cjFake(calls, () => 5), d, 'CN', { pause: noPause });
+    expect(calls).toEqual(['a:CN:GB']);
+    expect(out).toEqual({ a: 5 });
+  });
+
+  it('cachedVariantFreight trusts stored figures from the same origin', async () => {
+    const calls: string[] = [];
+    const d = { ...detail2('a', 'b'), origin: 'CN', variantFreightUsd: { a: 1 } };
+    const out = await cachedVariantFreight(store(), cjFake(calls, () => 5), d, 'CN', { pause: noPause });
+    expect(calls).toEqual(['b:CN:GB']);
+    expect(out).toEqual({ a: 1, b: 5 });
+  });
+
+  it('freightedDetail prices from the quotes and sets the origin', async () => {
+    const out = await freightedDetail(store(), cjFake([], (vid) => (vid === 'a' ? 2 : 6)), CFG, detail2('a', 'b'), 'CN', { pause: noPause });
+    expect(out.origin).toBe('CN');
+    expect(out.variantFreightUsd).toEqual({ a: 2, b: 6 });
+    expect(out.freightUsd).toBe(6);
+  });
+
+  it('freightedDetail falls back to the route rate when no size can be quoted', async () => {
+    const s = store();
+    await s.upsertLogisticsRoute({ from: 'CN', to: 'GB', channel: 'CJPacket', transitMin: 5, transitMax: 9, agingRaw: '5-9', repVid: 'v1', freightCostUsd: 6.1 });
+    const out = await freightedDetail(s, cjFake([], () => null), CFG, detail2('a', 'b'), 'CN', { pause: noPause });
+    expect(out.freightUsd).toBe(6.1);
+    expect(out.variantFreightUsd).toBeUndefined();
+  });
+
+  it("freightedDetail keeps today's behaviour with no quote and no route", async () => {
+    const out = await freightedDetail(store(), cjFake([], () => null), CFG, detail2('a', 'b'), 'CN', { pause: noPause });
+    expect(out.freightUsd).toBeUndefined();
+    expect(out.origin).toBe('CN');
+  });
+
+  it("freightedDetail drops another origin's size figures when nothing could be quoted", async () => {
+    const d = { ...detail2('a'), origin: 'GB', variantFreightUsd: { a: 0 } };
+    const out = await freightedDetail(store(), cjFake([], () => null), CFG, d, 'CN', { pause: noPause });
+    expect(out.origin).toBe('CN');
+    expect(out.variantFreightUsd).toBeUndefined();
+  });
+
+  it('freightedDetail quotes at most maxQuotes sizes', async () => {
+    const calls: string[] = [];
+    const out = await freightedDetail(store(), cjFake(calls, () => 3), CFG, detail2('a', 'b', 'c', 'd', 'e', 'f'), 'CN', { maxQuotes: 3, pause: noPause });
+    expect(calls).toHaveLength(3);
+    expect(Object.keys(out.variantFreightUsd ?? {})).toHaveLength(3);
   });
 });

@@ -6,7 +6,7 @@ import { getKeywordMeta, type LlmClient } from '../llm';
 import { getExpansions } from '../semantic/library';
 import { bestLocalQty, localWarehousesFor, inquiryWarehouses } from '../local-markets';
 import { resolveLogistics, doorToDoorBand, formatBand } from '../logistics';
-import { overseasCardFreightUsd } from '../sourcing/lane-route';
+import { routeFreightUsd } from '../sourcing/lane-route';
 import { productNetAfterAds } from '../profitability';
 import { prohibitedItemReason, prohibitedInDetail } from '../prohibited';
 
@@ -608,8 +608,8 @@ export async function searchBackfill(
       const l = resolveLogistics(cfg.fulfil);
       const days = formatBand(doorToDoorBand(await store.getLogisticsRoute('CN', buyer, l.stalenessHours), l));
       // Freight is most of a China item's landed cost: the card uses the same
-      // CN -> GB freight as its preview (overseasCardFreightUsd).
-      const freightUsd = await overseasCardFreightUsd(store, cfg);
+      // CN -> GB freight as its preview (routeFreightUsd).
+      const freightUsd = await routeFreightUsd(store, cfg, 'CN');
       if (days) {
         let items: CjSearchItem[];
         const cached = await store.getSearchCache(`kw3:CN:${kw}`);
