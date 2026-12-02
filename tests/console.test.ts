@@ -109,9 +109,12 @@ describe('consolePage', () => {
       return scripts.slice(start, end);
     };
     const esc = (s: unknown) => String(s);
+    // orderRowActions reads the page-level CJ_PAY_URL. The extracted functions
+    // run in the global scope, so the test puts the same value there.
+    (globalThis as Record<string, unknown>).CJ_PAY_URL = CJ_PAY_URL;
     // One compile for all three, so the file gains one reviewed suppression, not three.
     const src = ['orderRowActions', 'ordersAwaitingOwnerPayment', 'orderStatusLabel'].map(extract).join('\n');
-    const fns = new Function('esc', 'CJ_PAY_URL', src +'\nreturn { orderRowActions, ordersAwaitingOwnerPayment, orderStatusLabel };')(esc, CJ_PAY_URL) as {
+    const fns = new Function('esc', src + '\nreturn { orderRowActions, ordersAwaitingOwnerPayment, orderStatusLabel };')(esc) as {
       orderRowActions: (o: Record<string, unknown>) => string;
       ordersAwaitingOwnerPayment: (os: Record<string, unknown>[]) => Record<string, unknown>[];
       orderStatusLabel: (o: Record<string, unknown>) => string;
