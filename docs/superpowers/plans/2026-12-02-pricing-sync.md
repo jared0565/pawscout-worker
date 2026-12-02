@@ -325,13 +325,13 @@ The no-market branch, in order (spec 7):
 1. Below landed cost: `drop`, unchanged.
 2. Every sellable size has `rulePriceGbp > 0`:
    - Cost-plus clears the floor (`worstAtRule >= floor`): set every size to its `rulePriceGbp`. When no size moves by `REPRICE_DEADBAND_GBP` (0.5), return `keep` with reason `already at our cost-plus price, net >= GBP <floor>/unit (no market data)`. Otherwise return `reprice` with reason `<raise|lower> to our cost-plus price GBP <min target> (no market data - our standard markup on real cost), net >= GBP <floor>/unit`; the direction compares the min target with the current from-price.
-   - Cost-plus cannot clear the floor: `keep` when `worstNow >= floor` (reason: net clears the floor at its current price and the cost-plus price would not), else `flag` (existing reason). **OWNER QUESTION, open (asked 2026-12-02):** the spec says "a cost-plus price that cannot clear the floor is still a flag"; this keeps a product whose CURRENT price clears the floor instead of flagging it. Do not start this task until the owner answers; if the answer is "flag", this bullet becomes `flag` in both cases.
+   - Cost-plus cannot clear the floor: `flag` (existing reason), whether or not the current price clears the floor. Owner answer 2026-12-02: "flag it". The price is left as it is; the owner decides.
 3. No cost-plus price available: `keep` when `worstNow >= floor`, else `flag`, unchanged.
 
 - [ ] **Step 1: Update and add tests**
   - Rewrite `KEEPS a healthy no-competitor item at its current price` as `LOWERS a healthy no-competitor item to our cost-plus price`: price 30, cost 5, rule 12.99; expect `reprice` to 12.99 and the reason containing `lower`.
   - Add `KEEPS within the 50p dead band`: price 13.20, rule 12.99; expect `keep`.
-  - Add `KEEPS a floor-clearing price when cost-plus would not clear the floor`.
+  - Add `FLAGS a floor-clearing price when cost-plus would not clear the floor` (owner 2026-12-02).
   - Add `low-confidence market with a rule price follows cost`: confidence `low`, price 30, rule 12.99; expect `reprice`.
   - Keep `RAISES a thin no-competitor item ...`, `FLAGS ... cannot clear the floor`, `DROPS ... below landed cost` and `LOW-confidence ... (keeps a >= GBP2 item, no reprice)` (no rule price there) passing unchanged.
 - [ ] **Step 2: Run** `npx vitest run tests/profitability.test.ts tests/profit-agent.test.ts`. Expected: the rewritten and new tests FAIL.
