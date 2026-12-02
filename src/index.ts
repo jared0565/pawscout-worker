@@ -40,7 +40,8 @@ import { validateCjKey, CjClient, CjTokenManager, cjFetchFromEnv, chooseOrigin, 
 import { startInquiryImport, inquiryImportStatus, isStaleImporting, refreshSourcingDraft } from './sourcing/inquiry-import';
 import { inquiryDestination } from './sourcing/destination';
 import { supplierSearchForThread } from './sourcing/console-search';
-import { overseasClickPlan, previewDetail, overseasFlag } from './sourcing/lane-route';
+import { overseasClickPlan, overseasFlag } from './sourcing/lane-route';
+import { previewPricedDetail } from './variant-freight';
 import { registerWebhooks, ensureWebhooks, ORDER_EVENT_TOPICS, type RegisterWebhook } from './webhooks';
 import { cancelledOrderId, refundInfo, applyCancel, applyRefund, type OwnerAlert } from './order-cancel';
 import { alertOwner } from './owner-alert';
@@ -2241,7 +2242,10 @@ app.get('/proxy/product', async (c) => {
     // the lane plus CN, but only after live stock and a fresh route say so; the
     // query string alone widens nothing (inquiry sourcing, part D).
     const plan = await overseasClickPlan(p.store, cj, p.cfg, detail, c.req.query('country'), overseasFlag(c.env, c.req.query('overseas')));
-    detail = plan.detail;
+    // Pricing sync: the price a shopper first sees is this page's, quoted per size
+    // from the dispatch origin (at most 3 sizes, cached), BEFORE the background
+    // import starts so the import reuses the quotes and both agree.
+    detail = await previewPricedDetail(p.store, cj, p.cfg, plan.detail);
 
     let link = await p.store.getLink(pid);
     // A stale 'importing' row was cut off mid-import (see isStaleImporting): retry it.
@@ -2266,8 +2270,7 @@ app.get('/proxy/product', async (c) => {
     }
     await p.store.recordEvent(pid, 'view');
     const handle = link?.state === 'imported' ? link.handle : null;
-    // Priced like the card it came from (an overseas card carries the China freight).
-    const preview = buildPreview(previewDetail(plan), p.cfg, link?.state ?? 'importing', handle);
+    const preview = buildPreview(detail, p.cfg, link?.state ?? 'importing', handle);
     if (plan.delivery !== undefined) preview.delivery = plan.delivery;
     return c.json({ ok: true, product: preview });
   } catch (e) {

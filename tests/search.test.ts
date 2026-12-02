@@ -4,7 +4,8 @@ import { searchBackfill, normalizeKeyword, relevanceMatch, keywordTokens, liveCj
 import { TenantStore } from '../src/tenant-store';
 import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, DEFAULT_INBOX, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail, CjSearchItem } from '../src/cj';
-import { overseasClickPlan, previewDetail } from '../src/sourcing/lane-route';
+import { overseasClickPlan } from '../src/sourcing/lane-route';
+import { previewPricedDetail } from '../src/variant-freight';
 import { buildPreview } from '../src/proxy/import';
 import { retailPriceGbp } from '../src/pricing';
 
@@ -414,13 +415,34 @@ describe('storefront overseas cards (owner choice 2026-09-30)', () => {
     expect(cards[0].delivery).toEqual({ overseas: false, days: null });
   });
 
-  it('the overseas preview shows the same price as the overseas card', async () => {
+  it('an overseas preview is priced on per-size CN quotes', async () => {
     const store = await storeWithRoute();
-    const [card] = await searchBackfill(store, laneCj({ CN: [TRACKER] }), CFG, 'gps tracker dog collar', 0, 12, { buyerCountry: 'GB', overseas: true });
     const detail = { pid: 'T1', nameEn: TRACKER.nameEn, images: [], descriptionHtml: '', variants: [{ vid: 'v', name: 'x', sellPriceUsd: 12, sku: 's' }], listedNum: 1, categoryName: 'Pet', origins: { CN: 900 } } as unknown as CjDetail;
-    const cj = { originsByPid: async () => ({ CN: 900 }) } as unknown as CjClient;
+    const quoted: string[] = [];
+    const cj = {
+      originsByPid: async () => ({ CN: 900 }),
+      freightEstimate: async (vid: string, origin: string) => { quoted.push(`${vid}:${origin}`); return { priceUsd: 7.5, days: '8-12', name: 'Line' }; },
+    } as unknown as CjClient;
     const plan = await overseasClickPlan(store, cj, CFG, detail, 'GB', '1');
-    expect(buildPreview(previewDetail(plan), CFG, 'importing', null).priceFrom).toBe(card.price);
+    const priced = await previewPricedDetail(store, cj, CFG, plan.detail, { pause: async () => undefined });
+    expect(quoted).toEqual(['v:CN']);
+    expect(buildPreview(priced, CFG, 'importing', null).priceFrom).toBe(retailPriceGbp(12, CFG.pricing, 7.5));
+  });
+
+  it('preview quotes at most 3 sizes', async () => {
+    const store = await storeWithRoute();
+    const detail = {
+      pid: 'M1', nameEn: 'Dog Coat', images: [], descriptionHtml: '', listedNum: 1, categoryName: 'Pet', origins: { CN: 900 },
+      variants: [1, 2, 3, 4, 5, 6].map((n) => ({ vid: `s${n}`, name: `Size ${n}`, sellPriceUsd: 10 + n, sku: `S${n}` })),
+    } as unknown as CjDetail;
+    const quoted: string[] = [];
+    const cj = { freightEstimate: async (vid: string) => { quoted.push(vid); return { priceUsd: Number(vid.slice(1)), days: '8-12', name: 'Line' }; } } as unknown as CjClient;
+    const priced = await previewPricedDetail(store, cj, CFG, detail, { pause: async () => undefined });
+    expect(quoted).toEqual(['s1', 's2', 's3']); // cheapest item cost first
+    const preview = buildPreview(priced, CFG, 'importing', null);
+    // Unquoted sizes are priced on the highest of the three quotes (USD 3).
+    expect(preview.variants[5].price).toBe(retailPriceGbp(16, CFG.pricing, 3));
+    expect(preview.variants[0].price).toBe(retailPriceGbp(11, CFG.pricing, 1));
   });
 
   it('keeps the local cards when the overseas lookup fails', async () => {

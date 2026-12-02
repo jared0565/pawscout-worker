@@ -3,6 +3,7 @@ import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
 import { supplierOffers } from '../src/sourcing/offers';
 import { retailPriceGbp } from '../src/pricing';
+import { productNetAfterAds } from '../src/profitability';
 import { DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_FULFIL, DEFAULT_PROFIT, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail, CjSearchItem } from '../src/cj';
 
@@ -250,5 +251,44 @@ describe('supplierOffers: prohibited items and tracker honesty (owner 2026-10-02
     const store = await seededStore();
     await store.putLink({ cjPid: 'T1', state: 'failed', failReason: 'prohibited-item' });
     expect(await supplierOffers(store, fakeCj([TRACKER]), CFG, 'gps tracker', 'GB', { limit: 3, pause: noPause })).toEqual([]);
+  });
+});
+
+describe('supplierOffers: per-size freight (pricing sync)', () => {
+  // Two sizes: the cheaper item is the heavier parcel.
+  const COAT: CjDetail = {
+    ...det('K1', 'Dog Coat Waterproof', { CN: 900 }),
+    variants: [
+      { vid: 'k-small', name: 'S', sellPriceUsd: 10, sku: 'K-S' },
+      { vid: 'k-big', name: 'XL', sellPriceUsd: 12, sku: 'K-XL' },
+    ],
+  };
+  function sizedCj(freight: Record<string, number>, d: CjDetail = COAT): CjClient {
+    return {
+      search: async () => [item(d)],
+      detail: async () => d,
+      detailBySku: async () => null,
+      originsByPid: async () => d.origins,
+      freightEstimate: async (vid: string) => ({ priceUsd: freight[vid], days: '5-9', name: 'CJPacket' }),
+    } as unknown as CjClient;
+  }
+
+  it('offer price is the cheapest size on its own freight', async () => {
+    const store = await seededStore();
+    const offers = await supplierOffers(store, sizedCj({ 'k-small': 20, 'k-big': 1 }), CFG, 'dog coat', 'GB', { limit: 3, pause: noPause });
+    expect(offers).toHaveLength(1);
+    expect(offers[0].priceGbp).toBe(Math.min(retailPriceGbp(10, DEFAULT_PRICING, 20), retailPriceGbp(12, DEFAULT_PRICING, 1)));
+  });
+
+  it('offer floor judges each size on its own freight', async () => {
+    const store = await seededStore();
+    const profitCfg = { ...CFG, profit: { ...DEFAULT_PROFIT, enabled: true, hardBlock: true, adShareOfRevenue: 0.1 } } as unknown as TenantConfig;
+    // Sanity: the heavy size alone is below the floor, the light one is not.
+    expect(productNetAfterAds([{ sellPriceUsd: 10, freightUsd: 80 }], DEFAULT_PRICING, undefined, profitCfg.profit!)?.belowFloor).toBe(true);
+    expect(productNetAfterAds([{ sellPriceUsd: 12, freightUsd: 1 }], DEFAULT_PRICING, undefined, profitCfg.profit!)?.belowFloor).toBe(false);
+    // The light size is listed FIRST, so a first-size-only freight would pass the floor.
+    const lightFirst = { ...COAT, variants: [COAT.variants[1], COAT.variants[0]] };
+    const offers = await supplierOffers(store, sizedCj({ 'k-small': 80, 'k-big': 1 }, lightFirst), profitCfg, 'dog coat', 'GB', { limit: 3, pause: noPause });
+    expect(offers).toEqual([]);
   });
 });

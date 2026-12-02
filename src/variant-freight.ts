@@ -1,4 +1,4 @@
-import type { CjClient, CjDetail, CjVariant } from './cj';
+import { chooseOrigin, type CjClient, type CjDetail, type CjVariant } from './cj';
 import type { TenantStore } from './tenant-store';
 import type { TenantConfig } from './types';
 import { routeFreightUsd } from './sourcing/lane-route';
@@ -152,4 +152,22 @@ export async function freightedDetail(
   if (detail.origin !== origin) delete base.variantFreightUsd;
   const freightUsd = detail.freightUsd ?? await routeFreightUsd(store, cfg, origin);
   return freightUsd === undefined ? base : { ...base, freightUsd };
+}
+
+/**
+ * The detail a product page opened from a search card is priced from: per-size
+ * quotes from the product's dispatch origin, at most PREVIEW_MAX_QUOTES of them
+ * (cheapest item first, which sets the "from" price) so the page opens in about
+ * three seconds. The quotes land in the short cache, so the background import
+ * reuses them and quotes only the remaining sizes.
+ */
+export async function previewPricedDetail(
+  store: TenantStore,
+  cj: Pick<CjClient, 'freightEstimate'>,
+  cfg: TenantConfig,
+  detail: CjDetail,
+  opts: { pause?: (ms: number) => Promise<void> } = {}
+): Promise<CjDetail> {
+  const origin = detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor);
+  return freightedDetail(store, cj, cfg, detail, origin, { maxQuotes: PREVIEW_MAX_QUOTES, pause: opts.pause });
 }

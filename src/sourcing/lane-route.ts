@@ -83,19 +83,6 @@ export interface OverseasClickPlan {
   detail: CjDetail;
   /** The preview's delivery note; undefined when the request did not ask for one. */
   delivery: { overseas: boolean; days: string | null } | null | undefined;
-  /** Overseas only: the card's freight, so the preview shows the card's price. */
-  previewFreightUsd?: number;
-}
-
-/**
- * The detail the PREVIEW is priced from. The overseas card carries the China
- * freight, so its preview must too; the import keeps `plan.detail`, whose
- * missing freight makes confirmAndImport quote CJ live.
- */
-export function previewDetail(plan: OverseasClickPlan): CjDetail {
-  return plan.previewFreightUsd !== undefined && plan.detail.freightUsd === undefined
-    ? { ...plan.detail, freightUsd: plan.previewFreightUsd }
-    : plan.detail;
 }
 
 /**
@@ -127,6 +114,5 @@ export async function overseasClickPlan(
     localWarehouses: route.overseas ? inquiryWarehouses(cc) : localWarehousesFor(cc),
     detail: live,
     delivery: { overseas: route.overseas, days: route.days },
-    ...(route.overseas ? { previewFreightUsd: await routeFreightUsd(store, cfg, 'CN') } : {}),
   };
 }
