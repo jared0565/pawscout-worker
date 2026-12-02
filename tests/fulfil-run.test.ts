@@ -2769,6 +2769,97 @@ describe('live freight counter-check before the supplier order', () => {
     expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->US, 1 unit: live USD 7.00 via Economy (12-20 days); no synced CN->US rate to compare with');
   });
 
+  // 2026-12-02 sweep: a UK price is built on the product's OWN freight, quoted
+  // at import on its own variant and kept as detail.freightUsd. The route rate
+  // is one representative variant (CN->GB USD 4.25), so a heavier product
+  // (#1004's fountain, priced on USD 13.52) was held on every order although
+  // its price already carried what the supplier charged.
+  /** A pooled product whose UK price was built on `freightUsd` from `origin`. */
+  async function seedPriced(store: TenantStore, cjPid: string, sku: string, vid: string, freightUsd: number, origin = 'CN') {
+    const detail: CjDetail = { pid: cjPid, nameEn: 'X', images: [], descriptionHtml: '', variants: [{ vid, name: 'Red', sellPriceUsd: 10, sku }], listedNum: 1, categoryName: 'Pet Toys', origin, freightUsd };
+    await store.putWarehouseProduct({ cjPid, category: 'pet-toys', title: 'X', detailJson: JSON.stringify(detail), priceUsd: 10, listedNum: 1, stock: 50 });
+  }
+
+  it("a UK order allows for the delivery cost the product's price was built on when that is above the route rate, and books", async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', 4.25);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 13.52);
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const cj = quoting(spy, [], async () => ({ priceUsd: 13.95, days: '5-9', name: 'CJPacket Special line' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'));
+    expect(r).toMatchObject({ submitted: 1, held: 0, errored: 0 });
+    expect(spy.create).toHaveLength(1);
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'freight-quoted')?.detail).toBe('CN->GB, 1 unit: live USD 13.95 via CJPacket Special line (5-9 days); allowed for USD 13.52');
+  });
+
+  it("a UK order above the product's priced delivery cost times the units is held, and the owner is told where the figure came from", async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', 4.25);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 6.46);
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 2, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: { subject: string; text: string }[] = [];
+    // allowed = 6.46 x 2 = 12.92; the hold line is 25% + USD 1 above it = 17.15
+    const cj = quoting(spy, [], async () => ({ priceUsd: 18, days: '6-9', name: 'Sensitive' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'), {
+      alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+    });
+    expect(r).toMatchObject({ submitted: 0, held: 1 });
+    expect(spy.create).toHaveLength(0);
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->GB, 2 units: live USD 18.00 via Sensitive (6-9 days); allowed for USD 12.92');
+    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 18.00 (Sensitive, 6-9 days) to deliver its 2 units CN->GB, against USD 12.92 allowed for from the delivery cost its price was built on. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.');
+  });
+
+  it('a priced delivery cost BELOW the route rate never tightens the check: the route rate still applies', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', 4.25);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 3.24);
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const cj = quoting(spy, [], async () => ({ priceUsd: 5, days: '4-9', name: 'CJPacket Ordinary' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'));
+    expect(r).toMatchObject({ submitted: 1, held: 0 });
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'freight-quoted')?.detail).toBe('CN->GB, 1 unit: live USD 5.00 via CJPacket Ordinary (4-9 days); allowed for USD 4.25');
+  });
+
+  it('an order to another country keeps the route rate: the priced figure is a UK quote', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'US', 5.5);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 20);
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 4, cjPid: 'CJ1' }], { addressJson: JSON.stringify(US_ADDRESS) });
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const cj = quoting(spy, [], async () => ({ priceUsd: 40, days: '12-20', name: 'Economy' }));
+    const r = await processDueOrders(store, cj, liveAdmin({ order: US_LIVE }), cfg('pawscout'));
+    expect(r).toMatchObject({ submitted: 0, held: 1 });
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->US, 4 units: live USD 40.00 via Economy (12-20 days); allowed for USD 22.00');
+  });
+
+  it('a mixed UK basket adds each line at its own figure: priced cost for one, route rate for the one without', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', 4.25);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 13.52);
+    await seedWarehouse(store, 'CJ2', 'S2', 'v2'); // no priced figure on record
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }, { sku: 'S2', quantity: 1, cjPid: 'CJ2' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const cj = quoting(spy, [], async () => ({ priceUsd: 17, days: '5-9', name: 'CJPacket Special line' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'));
+    expect(r).toMatchObject({ submitted: 1, held: 0 });
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'freight-quoted')?.detail).toBe('CN->GB, 2 units: live USD 17.00 via CJPacket Special line (5-9 days); allowed for USD 17.77');
+  });
+
+  it('a UK order whose every line has a priced figure is checked against it even with no synced route rate', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', null);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 13.52);
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const cj = quoting(spy, [], async () => ({ priceUsd: 13.95, days: '5-9', name: 'CJPacket Special line' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'));
+    expect(r).toMatchObject({ submitted: 1, held: 0 });
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'freight-quoted')?.detail).toBe('CN->GB, 1 unit: live USD 13.95 via CJPacket Special line (5-9 days); allowed for USD 13.52');
+  });
+
   it('the supplier offers NO channel for this basket to that country: held as no-freight-route, nothing booked', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedWarehouse(store, 'CJ1', 'S1', 'v1');
