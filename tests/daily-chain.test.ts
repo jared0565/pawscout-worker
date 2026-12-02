@@ -249,6 +249,13 @@ describe('runDailyMaintenance (entry point on an empty test tenant set)', () => 
 // first night would archive nothing and every later night would decide from
 // yesterday's article set.
 describe('DAILY_SHOP_STAGES ordering', () => {
+  it('variant-freight runs after warehouse-freight and before store-inventory', () => {
+    const names = DAILY_SHOP_STAGES.map((s) => s.name);
+    expect(names).toContain('variant-freight');
+    expect(names.indexOf('variant-freight')).toBe(names.indexOf('warehouse-freight') + 1);
+    expect(names.indexOf('variant-freight')).toBeLessThan(names.indexOf('store-inventory'));
+  });
+
   it('rebuilds the referrer index before the cull reads it', () => {
     const names = DAILY_SHOP_STAGES.map((s) => s.name);
     expect(names).toContain('referrer-index');
