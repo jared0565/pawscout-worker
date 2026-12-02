@@ -79,7 +79,7 @@ export const CULL_WINDOW_DAYS = 30; // grace period AND inactivity window
 export const CULL_MIN_WINDOW_EVENTS = 100;
 const LOG_RETENTION_DAYS = 90;
 const MAX_IMPORTS_PER_RUN = 30; // W2: promotions cost 1 CJ stock-check each - well within budget
-import { CJ_CALL_GAP_MS, quoteVariantFreight, setVariantFreight } from './variant-freight';
+import { CJ_CALL_GAP_MS, quoteVariantFreight, setVariantFreight, freightForVariant, withVariantFreight } from './variant-freight';
 
 /** Low-band sellable reserve. CJ warehouse stock is SHARED across every CJ
  * merchant, so the last unit is the one most likely to be sniped between our
@@ -513,14 +513,15 @@ export async function syncStoreInventory(
 
       // Freight captured at admission/import lives on the stored warehouse
       // detail; fresh details don't carry it (no extra CJ call here).
+      // Per-size freight (pricing sync) is refreshed nightly by the variant-freight
+      // stage onto the stored detail; each size is costed on its own figure.
       const wh = await store.getWarehouseProduct(link.cj_pid);
-      let freightUsd: number | undefined;
+      let stored: CjDetail | null = null;
       let storedOrigin: string | undefined;
       let storedVariants: CjDetail['variants'] = [];
       if (wh) {
         try {
-          const stored = JSON.parse(wh.detail) as CjDetail;
-          freightUsd = stored.freightUsd;
+          stored = JSON.parse(wh.detail) as CjDetail;
           storedOrigin = stored.origin;
           storedVariants = stored.variants ?? [];
         } catch { /* legacy row */ }
@@ -575,10 +576,13 @@ export async function syncStoreInventory(
       // frozen-catalogue reprice drop overpriced items without bumping the freight-
       // cratered cheap CN items to their (uncompetitive) rule price - those need the
       // decoupled-shipping model, not a hike. Increases are left for owner review.
+      // The freight a Shopify variant is priced and costed on: its size's own figure.
+      // An unmapped SKU has no vid, so it falls back to the product figure.
+      const freightOf = (sku: string): number | undefined => freightForVariant(stored, skuToVid.get(sku) ?? '');
       const priceUpdates = profitOwnsPrice ? [] : variants.flatMap((v) => {
         const cost = skuToCost.get(v.sku);
         if (cost === undefined || cost <= 0) return [];
-        const expected = retailPriceGbp(cost, cfg.pricing, freightUsd).toFixed(2);
+        const expected = retailPriceGbp(cost, cfg.pricing, freightOf(v.sku)).toFixed(2);
         if (expected === v.price) return [];
         if (Number(expected) > Number(v.price)) return []; // never auto-raise; lower only
         return [{ id: v.variantId, price: expected }];
@@ -598,6 +602,7 @@ export async function syncStoreInventory(
       const costUpdates = variants.flatMap((v) => {
         const cost = skuToCost.get(v.sku);
         if (cost === undefined || cost <= 0) return [];
+        const freightUsd = freightOf(v.sku);
         const landed = landedCostGbp(cost, cfg.pricing, freightUsd).toFixed(2);
         const current = v.cost === '' ? '' : Number(v.cost).toFixed(2);
         if (current === landed) return [];
@@ -613,7 +618,7 @@ export async function syncStoreInventory(
       // transient no-data day never un-tags an eligible product.
       const eligSource = detail?.variants ?? storedVariants;
       if (eligSource.length && link.category !== ADDON_CATEGORY) {
-        const eligible = productAffiliateEligible(eligSource, cfg.pricing, freightUsd);
+        const eligible = productAffiliateEligible(withVariantFreight(eligSource, stored), cfg.pricing, stored?.freightUsd);
         await setProductTags(admin, link.shopify_product_id, [AFFILIATE_ELIGIBLE_TAG], eligible);
       }
 
