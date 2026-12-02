@@ -6,6 +6,7 @@ import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_AD
 import type { CjClient, CjDetail } from '../src/cj';
 import type { LlmClient } from '../src/llm';
 import type { AdminGraphql } from '../src/shopify-admin';
+import { landedCostGbp } from '../src/pricing';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
 
@@ -556,6 +557,69 @@ describe('syncStoreInventory', () => {
     await syncStoreInventory(store, cj, shopAdmin(calls, '19.99', true, '9.60'), CFG, { pause: async () => {} });
     const cost = calls.find((c) => c.query.includes('pawscoutCost'))!;
     expect(cost.variables!.cost).toBe('7.80');
+  });
+
+  // Pricing sync (Build 2): each size is costed on ITS OWN stored freight.
+  function twoSizeDetail(pid: string, vids: string[], extra: Partial<CjDetail> = {}): CjDetail {
+    return {
+      ...detailOf(pid, 40, 8),
+      variants: vids.map((vid) => ({ vid, name: vid, sellPriceUsd: 8, sku: `sku-${vid}`, stock: 40 })),
+      ...extra,
+    };
+  }
+  function sizesAdmin(calls: Call[], skus: string[], currentCost = ''): AdminGraphql {
+    return async (query, variables) => {
+      calls.push({ query, variables });
+      if (query.includes('pawscoutLocation')) return { location: { id: 'gid://shopify/Location/1' } };
+      if (query.includes('pawscoutVariants')) {
+        return { product: { variants: { nodes: skus.map((sku, i) => ({ id: `gid://v/${i}`, sku, price: '99.99', inventoryItem: { id: `gid://inv/${sku}`, tracked: true, unitCost: currentCost ? { amount: currentCost } : null } })) } } };
+      }
+      if (query.includes('inventoryItemUpdate')) return { inventoryItemUpdate: { userErrors: [] } };
+      if (query.includes('productVariantsBulkUpdate')) return { productVariantsBulkUpdate: { userErrors: [] } };
+      if (query.includes('inventorySetQuantities')) return { inventorySetQuantities: { userErrors: [] } };
+      if (query.includes('metafieldsSet')) return { metafieldsSet: { userErrors: [] } };
+      if (query.includes('tagsAdd')) return { tagsAdd: { userErrors: [] } };
+      if (query.includes('tagsRemove')) return { tagsRemove: { userErrors: [] } };
+      throw new Error(`unexpected query: ${query.slice(0, 40)}`);
+    };
+  }
+  const costsOf = (calls: Call[]) => Object.fromEntries(calls.filter((c) => c.query.includes('pawscoutCost')).map((c) => [c.variables!.id, c.variables!.cost]));
+
+  it("writes each size's landed cost on its own freight", async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await insertLink('A', 'imported', 5);
+    const stored = twoSizeDetail('A', ['v1', 'v2'], { variantFreightUsd: { v1: 2, v2: 10 }, freightUsd: 10 });
+    await store.putWarehouseProduct({ cjPid: 'A', category: 'pet-toys', title: stored.nameEn, detailJson: JSON.stringify(stored), priceUsd: 8, listedNum: 10, stock: 40 });
+    const cj = { detail: async () => twoSizeDetail('A', ['v1', 'v2']), stockByPid: async () => new Map<string, number>() } as unknown as CjClient;
+    const calls: Call[] = [];
+    await syncStoreInventory(store, cj, sizesAdmin(calls, ['sku-v1', 'sku-v2']), CFG, { pause: async () => {} });
+    expect(costsOf(calls)).toEqual({
+      'gid://inv/sku-v1': landedCostGbp(8, CFG.pricing, 2).toFixed(2),
+      'gid://inv/sku-v2': landedCostGbp(8, CFG.pricing, 10).toFixed(2),
+    });
+  });
+
+  it('costs a size with no own figure on the product figure', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await insertLink('A', 'imported', 5);
+    const stored = twoSizeDetail('A', ['v1'], { variantFreightUsd: { v1: 2 }, freightUsd: 10 });
+    await store.putWarehouseProduct({ cjPid: 'A', category: 'pet-toys', title: stored.nameEn, detailJson: JSON.stringify(stored), priceUsd: 8, listedNum: 10, stock: 40 });
+    // The supplier added size v3 since the last refresh.
+    const cj = { detail: async () => twoSizeDetail('A', ['v1', 'v3']), stockByPid: async () => new Map<string, number>() } as unknown as CjClient;
+    const calls: Call[] = [];
+    await syncStoreInventory(store, cj, sizesAdmin(calls, ['sku-v1', 'sku-v3']), CFG, { pause: async () => {} });
+    expect(costsOf(calls)['gid://inv/sku-v3']).toBe(landedCostGbp(8, CFG.pricing, 10).toFixed(2));
+    expect(costsOf(calls)['gid://inv/sku-v1']).toBe(landedCostGbp(8, CFG.pricing, 2).toFixed(2));
+  });
+
+  it("never lowers a size's cost when it has no figure at all", async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await insertLink('A', 'imported', 5);
+    // No warehouse row: no freight known for any size. Item-only landed (8 x fx) is below 9.60.
+    const cj = { detail: async () => twoSizeDetail('A', ['v1']), stockByPid: async () => new Map<string, number>() } as unknown as CjClient;
+    const calls: Call[] = [];
+    await syncStoreInventory(store, cj, sizesAdmin(calls, ['sku-v1'], '9.60'), CFG, { pause: async () => {} });
+    expect(costsOf(calls)).toEqual({});
   });
 
   it('activates tracking + DENY on untracked variants before setting quantities', async () => {

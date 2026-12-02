@@ -13,6 +13,7 @@ import { resolveLogistics } from './logistics';
 import { alertOwner } from './owner-alert';
 import { deliverOrderAlert, isOtherAlertMarker, recordAlertDue, retryOrderAlerts, type AlertSend } from './order-alert';
 import { applyCancel, type OwnerAlert } from './order-cancel';
+import { freightForVariant } from './variant-freight';
 
 // W-FULFIL Stage B: turn queued orders into paid CJ orders, then write tracking
 // back to Shopify. The money leg (createOrder + payBalance) only runs when
@@ -41,10 +42,10 @@ async function resolveLine(store: TenantStore, cj: CjClient, cjPid: string, sku:
     try {
       const detail = JSON.parse(wh.detail) as CjDetail;
       const m = matchVariant(detail, sku, stockFloor);
-      // The freight the UK price was built on: quoted at import from the
-      // stored origin to GB (src/proxy/import.ts). Only a figure measured from
-      // the origin this line ships from is carried.
-      const priced = detail.origin === m?.origin && typeof detail.freightUsd === 'number' && Number.isFinite(detail.freightUsd) ? detail.freightUsd : undefined;
+      // The freight the matched SIZE's UK price was built on (pricing sync: each
+      // size on its own figure, refreshed nightly from the stored origin to GB).
+      // Only a figure measured from the origin this line ships from is carried.
+      const priced = m && detail.origin === m.origin ? freightForVariant(detail, m.vid) : undefined;
       if (m) return priced === undefined ? m : { ...m, pricedFreightUsd: priced };
     } catch { /* fall through to a live CJ lookup */ }
   }

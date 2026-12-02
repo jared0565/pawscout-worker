@@ -6,7 +6,7 @@ import { getKeywordMeta, type LlmClient } from '../llm';
 import { getExpansions } from '../semantic/library';
 import { bestLocalQty, localWarehousesFor, inquiryWarehouses } from '../local-markets';
 import { resolveLogistics, doorToDoorBand, formatBand } from '../logistics';
-import { overseasCardFreightUsd } from '../sourcing/lane-route';
+import { routeFreightUsd } from '../sourcing/lane-route';
 import { productNetAfterAds } from '../profitability';
 import { prohibitedItemReason, prohibitedInDetail } from '../prohibited';
 
@@ -17,11 +17,18 @@ export interface GhostCard {
   pid: string;
   title: string;
   image: string;
-  price: number; // GBP retail under the tenant's pricing rule
+  /** GBP retail under the tenant's pricing rule. Absent when the theme asked
+   *  with noprice=1 (pricing sync: the product page is the first price shown). */
+  price?: number;
   state: 'ghost' | 'imported';
   url: string | null; // real PDP when already imported
   /** Where it ships from, for the card's note: overseas cards carry the door-to-door band. */
   delivery: { overseas: boolean; days: string | null };
+}
+
+/** The cards without their price (pricing sync, `noprice=1`): copies, input untouched. */
+export function stripCardPrices(cards: GhostCard[]): GhostCard[] {
+  return cards.map(({ price: _price, ...rest }) => rest);
 }
 
 export function normalizeKeyword(q: string): string {
@@ -513,6 +520,15 @@ export async function searchBackfill(
     .sort((a, b) => b.hits - a.hits || b.r.listed_num - a.r.listed_num);
 
   const whLinks = await store.getLinks(ranked.map((x) => x.r.cj_pid));
+  // Pricing sync: a ghost with no stored freight is gated on the synced route
+  // rate from its origin (read once per origin per search; an unreadable route
+  // fails open, as before). The card's own price is unchanged.
+  const routeMemo = new Map<string, Promise<number | undefined>>();
+  const gateRouteFreight = (origin: string): Promise<number | undefined> => {
+    let m = routeMemo.get(origin);
+    if (!m) { m = routeFreightUsd(store, cfg, origin).catch(() => undefined); routeMemo.set(origin, m); }
+    return m;
+  };
   for (const { r } of ranked) {
     if (cards.length >= limit) break;
     if (seen.has(r.cj_pid)) continue;
@@ -520,14 +536,18 @@ export async function searchBackfill(
     const imported = link?.state === 'imported' && link.handle;
     // Freight is baked into the sticker (pricing rule, 2026-07-03) - price the
     // ghost card with the stored freight so the preview matches the eventual PDP.
-    let freightUsd = 0;
-    try { freightUsd = (JSON.parse(r.detail) as { freightUsd?: number }).freightUsd ?? 0; } catch { /* legacy row */ }
+    let stored: { freightUsd?: number; origin?: string } = {};
+    try { stored = (JSON.parse(r.detail) as typeof stored | null) ?? {}; } catch { /* legacy row */ }
+    const freightUsd = stored.freightUsd ?? 0;
     // Profitability gate on GHOST cards only (2026-07-31). An `imported` card is
     // a live catalog product and must NEVER be re-judged here - once a product
     // is in inventory the profitability agent leaves it alone, which is the
     // whole point of the repositioning. Only not-yet-imported suggestions are
     // gated, and only on the deterministic no-network check.
-    if (!imported && !ghostCardClearsFloor({ sellPriceUsd: r.price_usd }, cfg, freightUsd)) continue;
+    if (!imported && cfg.profit?.enabled) {
+      const gateFreight = stored.freightUsd ?? await gateRouteFreight(stored.origin ?? 'CN');
+      if (!ghostCardClearsFloor({ sellPriceUsd: r.price_usd }, cfg, gateFreight)) continue;
+    }
     cards.push({
       pid: r.cj_pid,
       title: r.title,
@@ -574,15 +594,17 @@ export async function searchBackfill(
       console.log(`search.categoryGate.dropped kw=${JSON.stringify(kw)} n=${categoryDropped.length} tops=${JSON.stringify([...new Set(categoryDropped.map((i) => i.topCategory))])}`);
     }
     const links = await store.getLinks(gated.map((i) => i.pid));
+    // Pricing sync: the raw live feed carries no freight, so the gate uses the
+    // synced route rate from the buyer's local warehouse (read once; unreadable
+    // fails open). The full per-size judgment still runs at import.
+    const liveGateFreight = cfg.profit?.enabled ? await routeFreightUsd(store, cfg, home).catch(() => undefined) : undefined;
     for (const item of gated) {
       if (cards.length >= limit) break;
       const link = links.get(item.pid);
       const imported = link?.state === 'imported' && link.handle;
       // Ghost cards only - see the note on the warehouse loop above. A live
-      // catalog product surfacing here is never re-judged. Freight is unknown on
-      // the raw live feed, so this check is slightly optimistic; the full
-      // judgment still runs at import if the shopper clicks.
-      if (!imported && !ghostCardClearsFloor({ sellPriceUsd: item.sellPriceUsd }, cfg)) continue;
+      // catalog product surfacing here is never re-judged.
+      if (!imported && !ghostCardClearsFloor({ sellPriceUsd: item.sellPriceUsd }, cfg, liveGateFreight)) continue;
       cards.push({
         pid: item.pid,
         title: item.nameEn,
@@ -608,8 +630,8 @@ export async function searchBackfill(
       const l = resolveLogistics(cfg.fulfil);
       const days = formatBand(doorToDoorBand(await store.getLogisticsRoute('CN', buyer, l.stalenessHours), l));
       // Freight is most of a China item's landed cost: the card uses the same
-      // CN -> GB freight as its preview (overseasCardFreightUsd).
-      const freightUsd = await overseasCardFreightUsd(store, cfg);
+      // CN -> GB freight as its preview (routeFreightUsd).
+      const freightUsd = await routeFreightUsd(store, cfg, 'CN');
       if (days) {
         let items: CjSearchItem[];
         const cached = await store.getSearchCache(`kw3:CN:${kw}`);

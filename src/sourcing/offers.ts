@@ -9,6 +9,7 @@ import { isPetProductStrict, titleAnswersQuery, queryTermHits, titleHasFamilies,
 import { prohibitedItemReason, prohibitedInDetail } from '../prohibited';
 import { debrandTitle, debrandText, capTitle } from '../debrand';
 import { laneRouteFor } from './lane-route';
+import { freightedDetail, withVariantFreight, OFFER_MAX_QUOTES } from '../variant-freight';
 
 const CJ_GAP_MS = 1100; // CJ allows about one request a second
 
@@ -113,24 +114,20 @@ export async function supplierOffers(
     if (!route) continue;
 
     // The import's own pricing chain (confirmAndImport): origin by chooseOrigin,
-    // freight quoted from that origin, retail from the variant's CJ price.
-    const priced = { ...detail, origins };
-    let freightUsd = priced.freightUsd;
-    const vid = priced.variants[0]?.vid;
-    if (freightUsd === undefined && vid && vid !== 'default') {
-      await pause(CJ_GAP_MS);
-      const origin = priced.origin ?? chooseOrigin(priced, cfg.floors.stockFloor);
-      freightUsd = (await cj.freightEstimate(vid, origin).catch(() => null))?.priceUsd;
-    }
-    const prices = priced.variants.filter((v) => Number.isFinite(v.sellPriceUsd) && v.sellPriceUsd > 0)
-      .map((v) => retailPriceGbp(v.sellPriceUsd, cfg.pricing, freightUsd));
+    // each size on its own freight quoted from that origin (pricing sync; at most
+    // OFFER_MAX_QUOTES sizes, the rest on the highest quote, shared with the import
+    // through the short cache), retail from the variant's CJ price.
+    const priced = await freightedDetail(store, cj, cfg, { ...detail, origins }, detail.origin ?? chooseOrigin({ ...detail, origins }, cfg.floors.stockFloor), { maxQuotes: OFFER_MAX_QUOTES, pause });
+    const sized = withVariantFreight(priced.variants, priced);
+    const prices = sized.filter((v) => Number.isFinite(v.sellPriceUsd) && v.sellPriceUsd > 0)
+      .map((v) => retailPriceGbp(v.sellPriceUsd, cfg.pricing, v.freightUsd));
     if (!prices.length) continue;
     // The import's own profit floor, on the same variants and freight: an item
     // it would refuse is never offered (the Aloha tracker netted GBP 1.54 at its
     // rule price). The import's market check is not run here (it needs the LLM
     // and eBay), so the import can still refuse on that.
     const profit = cfg.profit;
-    if (profit?.enabled && profit.hardBlock && productNetAfterAds(priced.variants, cfg.pricing, freightUsd, profit)?.belowFloor) continue;
+    if (profit?.enabled && profit.hardBlock && productNetAfterAds(sized, cfg.pricing, priced.freightUsd, profit)?.belowFloor) continue;
 
     offers.push({
       pid,

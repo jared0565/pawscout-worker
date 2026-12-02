@@ -16,16 +16,17 @@ const AFFILIATE_COLLECTION_TITLE = 'Affiliate Eligible';
  * price/cost sync writes.
  */
 export function productAffiliateEligible(
-  variants: { sellPriceUsd: number }[],
+  variants: { sellPriceUsd: number; freightUsd?: number }[],
   pricing: Pricing,
   freightUsd?: number
 ): boolean {
   const sellable = variants.filter((v) => Number.isFinite(v.sellPriceUsd) && v.sellPriceUsd > 0);
   if (!sellable.length) return false;
+  // Each size on its own freight (withVariantFreight), else the product figure.
   return sellable.every((v) =>
     affiliateEligible(
-      retailPriceGbp(v.sellPriceUsd, pricing, freightUsd),
-      landedCostGbp(v.sellPriceUsd, pricing, freightUsd)
+      retailPriceGbp(v.sellPriceUsd, pricing, v.freightUsd ?? freightUsd),
+      landedCostGbp(v.sellPriceUsd, pricing, v.freightUsd ?? freightUsd)
     )
   );
 }

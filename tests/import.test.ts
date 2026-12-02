@@ -7,6 +7,8 @@ import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_AD
 import type { CjClient, CjDetail } from '../src/cj';
 import type { AdminGraphql } from '../src/shopify-admin';
 import type { HeroPick } from '../src/llm';
+import { IMPORT_MAX_QUOTES } from '../src/variant-freight';
+import { retailPriceGbp, landedCostGbp } from '../src/pricing';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
 
@@ -952,5 +954,69 @@ describe('confirmAndImport prohibited-item gate (owner 2026-10-02)', () => {
     const detail: CjDetail = { ...DETAIL, pid: 'LEAD1', nameEn: 'Shock Absorbing Bungee Dog Leash' };
     await confirmAndImport(store, cjStub(), fakeAdmin(calls), CFG, detail, 'pet-toys');
     expect(calls.some((c) => c.query.includes('productSet'))).toBe(true);
+  });
+});
+
+describe('per-size freight (pricing sync)', () => {
+  const noPause = async () => undefined;
+  function sizesCj(quote: (vid: string) => number | null, calls: string[] = []): CjClient {
+    return {
+      stockByPid: async () => new Map([['v1', 50], ['v2', 50]]),
+      originsByPid: async () => ({ GB: 50 }),
+      freightEstimate: async (vid: string, origin: string) => {
+        calls.push(`${vid}:${origin}`);
+        const q = quote(vid);
+        return q === null ? null : { priceUsd: q, days: '4-7', name: 'Line' };
+      }
+    } as unknown as CjClient;
+  }
+  type SetVariant = { price: string; inventoryItem?: { cost?: string } };
+  const productSetVariants = (calls: Call[]) =>
+    (calls.find((c) => c.query.includes('productSet'))!.variables!.input as { variants: SetVariant[] }).variants;
+
+  it('buildPreview prices each size on its own freight', () => {
+    const p = buildPreview({ ...DETAIL, variantFreightUsd: { v1: 2, v2: 9 }, freightUsd: 9 }, CFG, 'importing', null);
+    expect(p.variants.map((v) => v.price)).toEqual([retailPriceGbp(10, CFG.pricing, 2), retailPriceGbp(12, CFG.pricing, 9)]);
+  });
+
+  it('confirmAndImport quotes every size and prices each on its own figure', async () => {
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    const calls: Call[] = [];
+    const quoted: string[] = [];
+    const ret = await confirmAndImport(store, sizesCj((vid) => (vid === 'v1' ? 2 : 9), quoted), fakeAdmin(calls), CFG, { ...DETAIL, pid: 'PS1' }, 'pet-toys', undefined, undefined, { pause: noPause });
+    expect(quoted.sort()).toEqual(['v1:CN', 'v2:CN']);
+    expect(ret?.variantFreightUsd).toEqual({ v1: 2, v2: 9 });
+    const vs = productSetVariants(calls);
+    expect(vs.map((v) => v.price)).toEqual([retailPriceGbp(10, CFG.pricing, 2).toFixed(2), retailPriceGbp(12, CFG.pricing, 9).toFixed(2)]);
+    expect(vs.map((v) => v.inventoryItem?.cost)).toEqual([landedCostGbp(10, CFG.pricing, 2).toFixed(2), landedCostGbp(12, CFG.pricing, 9).toFixed(2)]);
+  });
+
+  it('confirmAndImport quotes at most IMPORT_MAX_QUOTES sizes, so a many-size import finishes inside waitUntil', async () => {
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    const vids = Array.from({ length: 12 }, (_, i) => `m${i}`);
+    const quoted: string[] = [];
+    const cj = {
+      stockByPid: async () => new Map(vids.map((v) => [v, 50])),
+      originsByPid: async () => ({ GB: 50 }),
+      freightEstimate: async (vid: string) => { quoted.push(vid); return { priceUsd: 3, days: '4-7', name: 'Line' }; },
+    } as unknown as CjClient;
+    const many = { ...DETAIL, pid: 'PM1', variants: vids.map((vid, i) => ({ vid, name: `Size ${i}`, sellPriceUsd: 10 + i, sku: `SKU-${vid}` })) };
+    await confirmAndImport(store, cj, fakeAdmin([]), CFG, many, 'pet-toys', undefined, undefined, { pause: noPause });
+    expect(quoted).toHaveLength(IMPORT_MAX_QUOTES);
+  });
+
+  it('confirmAndImport prices an unquoted size on the highest quoted size', async () => {
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    const calls: Call[] = [];
+    await confirmAndImport(store, sizesCj((vid) => (vid === 'v1' ? 2 : null)), fakeAdmin(calls), CFG, { ...DETAIL, pid: 'PS2' }, 'pet-toys', undefined, undefined, { pause: noPause });
+    expect(productSetVariants(calls).map((v) => v.price)).toEqual([retailPriceGbp(10, CFG.pricing, 2).toFixed(2), retailPriceGbp(12, CFG.pricing, 2).toFixed(2)]);
+  });
+
+  it('confirmAndImport uses the route rate when no size can be quoted', async () => {
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    await store.upsertLogisticsRoute({ from: 'CN', to: 'GB', channel: 'CJPacket', transitMin: 5, transitMax: 9, agingRaw: '5-9', repVid: 'v1', freightCostUsd: 6.1 });
+    const calls: Call[] = [];
+    await confirmAndImport(store, sizesCj(() => null), fakeAdmin(calls), CFG, { ...DETAIL, pid: 'PS3' }, 'pet-toys', undefined, undefined, { pause: noPause });
+    expect(productSetVariants(calls).map((v) => v.price)).toEqual([retailPriceGbp(10, CFG.pricing, 6.1).toFixed(2), retailPriceGbp(12, CFG.pricing, 6.1).toFixed(2)]);
   });
 });

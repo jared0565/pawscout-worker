@@ -161,6 +161,12 @@ export interface CjDetail {
    *  not here (the old per-detail freightDays was dead - read by nothing). */
   freightUsd?: number;
   origin?: string;
+  /** Per-size cheapest freight (USD, one unit) from `origin` to GB, keyed by vid,
+   *  refreshed nightly (variant-freight stage). Read only via freightForVariant;
+   *  `freightUsd` is the product-level fallback (the highest size figure). */
+  variantFreightUsd?: Record<string, number>;
+  /** ISO time of the last nightly refresh that quoted at least one size. */
+  freightQuotedAt?: string;
 }
 
 /** CJ exposes variant stock under several names depending on endpoint/era. */

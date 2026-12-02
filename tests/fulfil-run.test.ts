@@ -2811,6 +2811,25 @@ describe('live freight counter-check before the supplier order', () => {
     expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 18.00 (Sensitive, 6-9 days) to deliver its 2 units CN->GB, against USD 12.92 allowed for from the delivery cost its price was built on. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.');
   });
 
+  it("carries the matched size's freight, not the product figure", async () => {
+    // Pricing sync: each size is priced on its own freight. The product figure (9,
+    // the heaviest size) would let a light size's mismatch through.
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', 1);
+    const detail: CjDetail = {
+      pid: 'CJ1', nameEn: 'X', images: [], descriptionHtml: '', listedNum: 1, categoryName: 'Pet Toys', origin: 'CN',
+      variants: [{ vid: 'v1', name: 'S', sellPriceUsd: 10, sku: 'S1' }, { vid: 'v2', name: 'XL', sellPriceUsd: 12, sku: 'S2' }],
+      variantFreightUsd: { v1: 2, v2: 9 }, freightUsd: 9,
+    };
+    await store.putWarehouseProduct({ cjPid: 'CJ1', category: 'pet-toys', title: 'X', detailJson: JSON.stringify(detail), priceUsd: 10, listedNum: 1, stock: 50 });
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const cj = quoting(spy, [], async () => ({ priceUsd: 5, days: '5-9', name: 'CJPacket' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'));
+    expect(r).toMatchObject({ submitted: 0, held: 1 });
+    expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->GB, 1 unit: live USD 5.00 via CJPacket (5-9 days); allowed for USD 2.00');
+  });
+
   it('a priced delivery cost BELOW the route rate never tightens the check: the route rate still applies', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedRoute(store, 'CN', 'GB', 4.25);

@@ -79,7 +79,7 @@ export const CULL_WINDOW_DAYS = 30; // grace period AND inactivity window
 export const CULL_MIN_WINDOW_EVENTS = 100;
 const LOG_RETENTION_DAYS = 90;
 const MAX_IMPORTS_PER_RUN = 30; // W2: promotions cost 1 CJ stock-check each - well within budget
-const CJ_CALL_GAP_MS = 1100; // CJ allows ~1 request/second
+import { CJ_CALL_GAP_MS, quoteVariantFreight, setVariantFreight, freightForVariant, withVariantFreight } from './variant-freight';
 
 /** Low-band sellable reserve. CJ warehouse stock is SHARED across every CJ
  * merchant, so the last unit is the one most likely to be sniped between our
@@ -513,14 +513,15 @@ export async function syncStoreInventory(
 
       // Freight captured at admission/import lives on the stored warehouse
       // detail; fresh details don't carry it (no extra CJ call here).
+      // Per-size freight (pricing sync) is refreshed nightly by the variant-freight
+      // stage onto the stored detail; each size is costed on its own figure.
       const wh = await store.getWarehouseProduct(link.cj_pid);
-      let freightUsd: number | undefined;
+      let stored: CjDetail | null = null;
       let storedOrigin: string | undefined;
       let storedVariants: CjDetail['variants'] = [];
       if (wh) {
         try {
-          const stored = JSON.parse(wh.detail) as CjDetail;
-          freightUsd = stored.freightUsd;
+          stored = JSON.parse(wh.detail) as CjDetail;
           storedOrigin = stored.origin;
           storedVariants = stored.variants ?? [];
         } catch { /* legacy row */ }
@@ -575,10 +576,13 @@ export async function syncStoreInventory(
       // frozen-catalogue reprice drop overpriced items without bumping the freight-
       // cratered cheap CN items to their (uncompetitive) rule price - those need the
       // decoupled-shipping model, not a hike. Increases are left for owner review.
+      // The freight a Shopify variant is priced and costed on: its size's own figure.
+      // An unmapped SKU has no vid, so it falls back to the product figure.
+      const freightOf = (sku: string): number | undefined => freightForVariant(stored, skuToVid.get(sku) ?? '');
       const priceUpdates = profitOwnsPrice ? [] : variants.flatMap((v) => {
         const cost = skuToCost.get(v.sku);
         if (cost === undefined || cost <= 0) return [];
-        const expected = retailPriceGbp(cost, cfg.pricing, freightUsd).toFixed(2);
+        const expected = retailPriceGbp(cost, cfg.pricing, freightOf(v.sku)).toFixed(2);
         if (expected === v.price) return [];
         if (Number(expected) > Number(v.price)) return []; // never auto-raise; lower only
         return [{ id: v.variantId, price: expected }];
@@ -598,6 +602,7 @@ export async function syncStoreInventory(
       const costUpdates = variants.flatMap((v) => {
         const cost = skuToCost.get(v.sku);
         if (cost === undefined || cost <= 0) return [];
+        const freightUsd = freightOf(v.sku);
         const landed = landedCostGbp(cost, cfg.pricing, freightUsd).toFixed(2);
         const current = v.cost === '' ? '' : Number(v.cost).toFixed(2);
         if (current === landed) return [];
@@ -613,7 +618,7 @@ export async function syncStoreInventory(
       // transient no-data day never un-tags an eligible product.
       const eligSource = detail?.variants ?? storedVariants;
       if (eligSource.length && link.category !== ADDON_CATEGORY) {
-        const eligible = productAffiliateEligible(eligSource, cfg.pricing, freightUsd);
+        const eligible = productAffiliateEligible(withVariantFreight(eligSource, stored), cfg.pricing, stored?.freightUsd);
         await setProductTags(admin, link.shopify_product_id, [AFFILIATE_ELIGIBLE_TAG], eligible);
       }
 
@@ -779,18 +784,12 @@ export async function backfillOriginSignatures(
       if (!detail || !detail.variants.length) continue;
       const origins = detail.origins ?? {};
       if (!Object.values(origins).some((n) => n > 0)) continue; // no stocked origin at CJ - stays on the default profile
-      if (detail.freightUsd === undefined) {
+      if (!detail.variantFreightUsd) {
+        // Pricing sync: every size quoted from the chosen origin (failures are
+        // counted inside, never a zero; the nightly variant-freight stage retries).
         detail = { ...detail, origin: detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor) };
-        const vid = detail.variants[0]?.vid;
-        if (vid && vid !== 'default') {
-          try {
-            await pause(1100);
-            const f = await cj.freightEstimate(vid, detail.origin);
-            if (f) detail = { ...detail, freightUsd: f.priceUsd };
-          } catch (e) {
-            console.warn(`origin backfill freight estimate failed for ${row.cj_pid}: ${(e as Error).message}`);
-          }
-        }
+        const { quotes } = await quoteVariantFreight(cj, detail.variants, detail.origin!, { pause });
+        detail = setVariantFreight(detail, quotes);
       }
       await store.putWarehouseProduct({
         cjPid: row.cj_pid,
@@ -862,6 +861,69 @@ export async function backfillWarehouseFreight(
   }
   if (done) console.log(`freight backfill: ${done} warehouse row(s) gained freightUsd`);
   return done;
+}
+
+/** Time budget for one variant-freight invocation (the stage's lease is this + 30 s). */
+export const VARIANT_FREIGHT_MAX_MS = 8 * 60_000;
+
+/**
+ * Nightly per-size freight refresh (pricing sync, spec 2026-12-02 section 2). For
+ * every imported, Shopify-linked product with a warehouse row: read live stock by
+ * warehouse, choose the dispatch origin, quote EVERY real size from it to GB, and
+ * store the figures (detail-only: never stock, status or prices). The same night's
+ * store-inventory stage writes each size's landed cost, and the profit agent moves
+ * the price. Unknown never lowers anything: a failed quote keeps that size's last
+ * figure, a failed stock read keeps the product as it was, and an origin that moved
+ * with nothing quoted from the new one is left for the next night (never the new
+ * origin over the old origin's figures). Resumable: returns the next product offset
+ * when the deadline is reached; links are walked in cj_pid order so offsets hold.
+ */
+export async function refreshVariantFreight(
+  store: TenantStore,
+  cj: CjClient,
+  cfg: TenantConfig,
+  opts: { offset?: number; deadline?: number; pause?: (ms: number) => Promise<void>; now?: () => number } = {}
+): Promise<{ next: number | null; products: number; quoted: number; failed: number; noRow: number }> {
+  const pause = opts.pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const deadline = opts.deadline ?? Infinity;
+  const links = (await store.listImportedLinks(500))
+    .filter((l) => l.shopify_product_id)
+    .sort((a, b) => (a.cj_pid < b.cj_pid ? -1 : a.cj_pid > b.cj_pid ? 1 : 0));
+  const out = { next: null as number | null, products: 0, quoted: 0, failed: 0, noRow: 0 };
+  for (let i = opts.offset ?? 0; i < links.length; i++) {
+    if (now() >= deadline) { out.next = i; break; }
+    const pid = links[i].cj_pid;
+    try {
+      const wh = await store.getWarehouseProduct(pid);
+      if (!wh) { out.noRow++; continue; }
+      let detail: CjDetail;
+      try { detail = JSON.parse(wh.detail) as CjDetail; } catch { continue; } // corrupt legacy row
+      if (!Array.isArray(detail.variants)) continue;
+      await pause(CJ_CALL_GAP_MS);
+      let origins: Record<string, number>;
+      try { origins = await cj.originsByPid(pid); } catch { out.failed++; continue; }
+      if (!Object.values(origins).some((n) => n > 0)) { out.failed++; continue; } // stocked nowhere: no origin to quote from
+      const origin = chooseOrigin({ ...detail, origins }, cfg.floors.stockFloor);
+      const known = origin === detail.origin ? detail.variantFreightUsd ?? {} : {};
+      const { quotes, failed } = await quoteVariantFreight(cj, detail.variants, origin, { pause });
+      out.failed += failed;
+      const quotedNow = Object.keys(quotes).length;
+      out.quoted += quotedNow;
+      out.products++;
+      if (origin !== detail.origin && !quotedNow) continue; // moved, nothing measured from the new origin: retry next night
+      // Spec 2.1: only `origin` is saved back. The live origins choose it, but the
+      // stored origins map feeds delivery profiles and market visibility later the
+      // same night, and one night of zero stock must not move a product off them.
+      const next = setVariantFreight({ ...detail, origin }, { ...known, ...quotes }, quotedNow ? new Date(now()).toISOString() : undefined);
+      await store.updateWarehouseDetail(pid, JSON.stringify(next));
+    } catch (e) {
+      out.failed++;
+      console.warn(`variant freight failed for ${pid}: ${(e as Error).message}`);
+    }
+  }
+  console.log(`variant freight: ${out.products} product(s), ${out.quoted} size quote(s), ${out.failed} failed, ${out.noRow} without a warehouse row`);
+  return out;
 }
 
 /**
@@ -1022,16 +1084,10 @@ export async function replenishWarehouse(
     // freight at admission so the pricing min-margin sees true landed cost.
     const origin = chooseOrigin(admittedDetail, cfg.floors.stockFloor);
     admittedDetail = { ...admittedDetail, origin };
-    const freightVid = admittedDetail.variants[0]?.vid;
-    if (freightVid && freightVid !== 'default' && cjCalls < maxCjCalls) {
-      await spend();
-      try {
-        const f = await cj.freightEstimate(freightVid, origin);
-        if (f) admittedDetail = { ...admittedDetail, freightUsd: f.priceUsd };
-      } catch (e) {
-        console.warn(`freight estimate failed for ${item.pid}: ${(e as Error).message}`);
-      }
-    }
+    // Pricing sync: EVERY size quoted (cheapest first) while the CJ budget allows;
+    // the import quotes any size admission could not afford.
+    const { quotes } = await quoteVariantFreight(cj, admittedDetail.variants, origin, { pause: spend, canSpend: () => cjCalls < maxCjCalls });
+    admittedDetail = setVariantFreight(admittedDetail, quotes);
 
     await store.putWarehouseProduct({
       cjPid: item.pid,
@@ -1751,6 +1807,16 @@ export const DAILY_SHOP_STAGES: DailyStage[] = [
   // freightUsd tonight gets its honest (freight-inclusive) landed cost written in
   // the SAME chain, and the 15-min profit agent re-judges on real numbers.
   { name: 'warehouse-freight', maxMs: 6 * MIN_MS, run: async (ctx) => { await backfillWarehouseFreight(ctx.store, ctx.cj!, ctx.cfg); } },
+  // Per-size freight refresh (pricing sync): every real size of every live product
+  // re-quoted from its current origin, BEFORE store-inventory so tonight's costs
+  // carry tonight's freight. Resumable by product offset; bounded inside its lease.
+  {
+    name: 'variant-freight', maxMs: VARIANT_FREIGHT_MAX_MS,
+    async run(ctx, offset, deadline) {
+      const r = await refreshVariantFreight(ctx.store, ctx.cj!, ctx.cfg, { offset, deadline: Math.min(deadline, Date.now() + VARIANT_FREIGHT_MAX_MS - 60_000) });
+      if (r.next !== null) return r.next;
+    }
+  },
   // Market fill lanes: paced nightly discovery of each target market's
   // local-warehouse stock, drafted (never published) for owner review. One
   // stage per lane so the budget check runs between lanes.

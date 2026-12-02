@@ -16,6 +16,15 @@ describe('productAffiliateEligible (all-variants-clear)', () => {
     expect(productAffiliateEligible([{ sellPriceUsd: 10 }, { sellPriceUsd: 3 }], DEFAULT_PRICING)).toBe(false);
   });
 
+  it('productAffiliateEligible fails when one heavy size cannot clear the floor', () => {
+    // Each size judged on its OWN freight: a heavy size (USD 40) cannot carry the
+    // commission at a USD 10 item cost, while the same size at USD 0.50 can.
+    expect(productAffiliateEligible([{ sellPriceUsd: 10, freightUsd: 0.5 }, { sellPriceUsd: 10, freightUsd: 40 }], DEFAULT_PRICING)).toBe(false);
+    expect(productAffiliateEligible([{ sellPriceUsd: 10, freightUsd: 0.5 }, { sellPriceUsd: 10, freightUsd: 0.5 }], DEFAULT_PRICING)).toBe(true);
+    // A size's own figure beats the product figure.
+    expect(productAffiliateEligible([{ sellPriceUsd: 10, freightUsd: 0.5 }], DEFAULT_PRICING, 40)).toBe(true);
+  });
+
   it('ineligible with no sellable variants', () => {
     expect(productAffiliateEligible([], DEFAULT_PRICING)).toBe(false);
     expect(productAffiliateEligible([{ sellPriceUsd: 0 }], DEFAULT_PRICING)).toBe(false);
