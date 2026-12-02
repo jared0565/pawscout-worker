@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
-import { processDueOrders, pollTracking, recheckUnsettledSupplierOrders, runOrderPipelineForShop, isStockoutError, awaitingPaymentEmailBody, type StockoutNotice } from '../src/fulfil-run';
+import { processDueOrders, pollTracking, recheckUnsettledSupplierOrders, runOrderPipelineForShop, isStockoutError, awaitingPaymentEmailBody, supplierNotYetDispatched, CJ_PAY_URL, type StockoutNotice } from '../src/fulfil-run';
 import { TenantStore } from '../src/tenant-store';
 import { retryOrderAlerts } from '../src/order-alert';
 import { Vault } from '../src/vault';
@@ -583,6 +583,35 @@ describe('pollTracking', () => {
     const r = await pollTracking(store, cj, fulfilAdmin([]));
     expect(r).toEqual({ checked: 1, fulfilled: 0 });
     expect((await store.getOrder('O1'))?.status).toBe('submitted');
+  });
+
+  // #1004, 2026-12-01: CJ gave a tracking number while it still showed the
+  // order unshipped. Writing it fulfilled the Shopify order and emailed the
+  // customer before anything had left.
+  it('a tracking number on an order the supplier has not dispatched is noted once and not written', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.insertOrderIfNew({ shopifyOrderId: 'O7', orderName: '#7', totalPrice: 15, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'awaiting-payment', holdReasons: [], addressJson: null, lineItemsJson: null, fulfilAfter: null });
+    await store.updateOrder('O7', { cj_order_id: 'CJORD-O7' });
+    const calls: { q: string; v?: any }[] = [];
+    let status = 'UNSHIPPED';
+    const cj = fakeCj({ create: [], pay: [] }, { getOrderDetail: async (id: string) => ({ orderId: id, orderNum: '', trackNumber: 'TRK7', trackUrl: '', logisticName: 'CJPacket', status }) });
+    expect(await pollTracking(store, cj, fulfilAdmin(calls))).toEqual({ checked: 1, fulfilled: 0 });
+    expect(await pollTracking(store, cj, fulfilAdmin(calls))).toEqual({ checked: 1, fulfilled: 0 });
+    expect(calls.some((c) => c.q.includes('mutation pawscoutFulfill'))).toBe(false);
+    expect((await store.getOrder('O7'))?.status).toBe('awaiting-payment');
+    const held = (await store.listOrderEvents('O7')).filter((e) => e.kind === 'tracking-found');
+    expect(held.length).toBe(1);
+    expect(held[0].detail).toBe('the supplier has not dispatched it yet');
+    // The supplier ships: the same number is written now.
+    status = 'SHIPPED';
+    expect(await pollTracking(store, cj, fulfilAdmin(calls))).toEqual({ checked: 1, fulfilled: 1 });
+    expect((await store.getOrder('O7'))?.status).toBe('fulfilled');
+    expect((await store.getOrder('O7'))?.tracking_number).toBe('TRK7');
+  });
+
+  it('only the known before-dispatch statuses of the supplier hold a tracking number', () => {
+    for (const s of ['CREATED', 'IN_CART', 'UNPAID', 'UNSHIPPED', 'unshipped', ' Unshipped ']) expect(supplierNotYetDispatched(s)).toBe(true);
+    for (const s of ['SHIPPED', 'DELIVERED', 'shipped', 'processing', '', null, undefined]) expect(supplierNotYetDispatched(s)).toBe(false);
   });
 
   it('sends fulfillmentCreate( and not fulfillmentCreateV2', async () => {
@@ -1816,6 +1845,10 @@ describe('the awaiting-payment email', () => {
     const body = awaitingPaymentEmailBody(notice(false));
     expect(body.text).toContain('has been created in CJ and is awaiting your payment');
     expect(body.text).toContain('CJORD-O1');
+    // The link goes to CJ's list of orders that wait for payment, not its front page.
+    expect(body.text).toContain(CJ_PAY_URL);
+    expect(body.html).toContain('href="' + CJ_PAY_URL + '"');
+    expect(CJ_PAY_URL).toBe('https://cjdropshipping.com/mine/dropshipping/orderList?orderType=3&childType=1');
     expect(body.text).not.toContain('back in the list');
   });
 

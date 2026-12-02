@@ -261,6 +261,31 @@ describe('prove-first follow-ups', () => {
     expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
   });
 
+  // Thread 62b8651d, 2026-11-28 and 11-30: the prove-first draft was never
+  // sent (the vendor wrote again first, so it was superseded), yet the stage it
+  // had set made the follow-up read as an applicant checking in. A cold pitch
+  // was told "your application is still in review" when nothing had been sent.
+  it('a vendor whose first reply was never sent is answered as a first touch again, not told they are in review', async () => {
+    const shop = 'pf3.myshopify.com';
+    const { s, tid } = await seedFirstTouch(shop, SVC_PITCH);
+    const first = (await s.getThreadWithMessages(tid))!;
+    await maybePartnershipDraft({ ...env } as any, s, CFG, first.thread, first, noFetch);
+    expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
+    const firstDraft = (await s.getPendingDraft(tid))!.body_text;
+    // No outbound message: the draft above stays unsent. The vendor chases,
+    // and the sweep replaces the pending draft before it drafts again.
+    await s.supersedePendingDrafts(tid);
+    await s.insertInboundMessageIfNew({ threadId: tid, messageId: `<chase@${shop}>`, inReplyTo: null, references: [], from: 'p@x.com', to: 'sales@activepaw.co.uk', subject: 'Re: Partnership', bodyText: 'Did you see my note below?', bodyHtml: null, headersJson: '{}', receivedAt: '2026-07-06T09:00:00Z' });
+    const got = (await s.getThreadWithMessages(tid))!;
+    const r = await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch);
+    expect(r).not.toBeNull();
+    expect((r as { send: boolean }).send).toBe(false);
+    const draft = (await s.getPendingDraft(tid))!;
+    expect(draft.body_text).not.toMatch(/reviewing the fit|taking a look|still in review/i);
+    expect(draft.body_text).toContain(AFFILIATE_APPLY_URL);
+    expect(draft.body_text).toBe(firstDraft);
+  });
+
   it('a vendor who is already queued for a code still gets the holding ack', async () => {
     const { s, tid } = await seedAfterProveFirst('pf2.myshopify.com', 'I have applied through the page. Any update?');
     expect(await s.queueAffiliatePartner({ contactEmail: 'p@x.com', name: 'Sam' })).toBe('queued');

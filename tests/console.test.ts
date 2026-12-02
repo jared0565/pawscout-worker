@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { consolePage } from '../src/console/page';
+import { CJ_PAY_URL } from '../src/fulfil-run';
 import { DRAFT_TEMPLATES } from '../src/inbox/routes';
 
 describe('consolePage', () => {
@@ -108,6 +109,9 @@ describe('consolePage', () => {
       return scripts.slice(start, end);
     };
     const esc = (s: unknown) => String(s);
+    // orderRowActions reads the page-level CJ_PAY_URL. The extracted functions
+    // run in the global scope, so the test puts the same value there.
+    (globalThis as Record<string, unknown>).CJ_PAY_URL = CJ_PAY_URL;
     // One compile for all three, so the file gains one reviewed suppression, not three.
     const src = ['orderRowActions', 'ordersAwaitingOwnerPayment', 'orderStatusLabel'].map(extract).join('\n');
     const fns = new Function('esc', src + '\nreturn { orderRowActions, ordersAwaitingOwnerPayment, orderStatusLabel };')(esc) as {
@@ -121,7 +125,11 @@ describe('consolePage', () => {
 
     const unmarked = { id: 'O1', status: 'awaiting-payment', cj: 'CJ1', ownerPaidAt: null };
     const marked = { id: 'O2', status: 'awaiting-payment', cj: 'CJ2', ownerPaidAt: '2026-10-07T16:00:00.000Z' };
-    expect(rowActions(unmarked)).toBe('<button class="ghost" data-act="paid" data-id="O1">I paid this</button>');
+    // The row links to CJ's list of orders waiting for payment, and the page
+    // carries the same address the awaiting-payment email does.
+    expect(scripts).toContain("var CJ_PAY_URL='" + CJ_PAY_URL + "';");
+    expect(scripts).toContain('pay.href=CJ_PAY_URL');
+    expect(rowActions(unmarked)).toBe('<a href="' + CJ_PAY_URL + '" target="_blank" rel="noopener">Pay at CJ</a> <button class="ghost" data-act="paid" data-id="O1">I paid this</button>');
     expect(rowActions(marked)).toBe('<button class="ghost" data-act="unpaid" data-id="O2">Not paid after all</button>');
     expect(rowActions({ id: 'O3', status: 'awaiting-payment', cj: null, ownerPaidAt: null })).toBe('');
     expect(rowActions({ id: 'H1', status: 'held', cj: 'CJ4' })).toBe('<button class="ghost" data-act="release" data-id="H1">Release</button> <button class="ghost" data-act="cancel" data-id="H1">Cancel</button>');
