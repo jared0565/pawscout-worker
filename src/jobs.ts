@@ -79,7 +79,7 @@ export const CULL_WINDOW_DAYS = 30; // grace period AND inactivity window
 export const CULL_MIN_WINDOW_EVENTS = 100;
 const LOG_RETENTION_DAYS = 90;
 const MAX_IMPORTS_PER_RUN = 30; // W2: promotions cost 1 CJ stock-check each - well within budget
-const CJ_CALL_GAP_MS = 1100; // CJ allows ~1 request/second
+import { CJ_CALL_GAP_MS } from './variant-freight';
 
 /** Low-band sellable reserve. CJ warehouse stock is SHARED across every CJ
  * merchant, so the last unit is the one most likely to be sniped between our
