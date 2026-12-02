@@ -22,12 +22,13 @@ import { stripQuotedReply } from './quote';
 import { repeatsPriorOutbound, outboundBodies } from './repeat';
 import { recallAnswers, ensureAnswerBackfill } from './answer-memory';
 import { agentFor } from './agents/registry';
+import { supplierTouchOf, withSupplierTouch, SUPPLIER_CLOSE_TEMPLATE } from './agents/supplier';
 import { resolveAgents } from './agents/config';
 import type { AgentContext, CategoryAgent, Department, Grounding } from './agents/types';
 import type { ThreadRow, InvoiceLineItem, DraftMeta } from './types';
 import { CjClient, CjTokenManager, cjFetchFromEnv } from '../cj';
 import { readThread, isSupplierRole, type ThreadReading } from './thread-read';
-import { promisesSupplier, buildFileContext, fileHoldReasons } from './draft-quality';
+import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed } from './draft-quality';
 import { openBatchHasNoNewWords } from './contentless';
 import { Vault } from '../vault';
 import { runSupplierBackfillStep } from './supplier-backfill';
@@ -482,15 +483,22 @@ export async function composeDraftForThread(
     ? 'other'
     : t.primary_category;
   const agent = agentFor(groundedCategory);
+  // Design 2026-12-02: after our final close to a supplier ADDRESS has gone out,
+  // on any thread, its later messages get no draft and no owner alert. The
+  // thread stays visible in the console, and Draft anyway (force) still drafts.
+  if (agent.category === 'supplier' && !opts.force && await store.hasSentTemplateDraftForContact(t.contact_email, [SUPPLIER_CLOSE_TEMPLATE])) {
+    await store.setThreadStatus(t.id, 'awaiting_customer');
+    return { noReply: true };
+  }
   // Grounding gets the INBOUND-ONLY `conversation`: deriveDestinationCountry
   // (product/shipping agents) reads ctx.conversation, and our own outbound text
   // ("...to the UK", "activepaw.co.uk") would corrupt the destination it infers.
   const ctx: AgentContext = {
     store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,
     contactEmail: t.contact_email, customerName: contact?.name ?? null,
-    productQuery: reading?.productQuery ?? null, llm,
+    productQuery: reading?.productQuery ?? null, llm, reading,
   };
-  const grounding = await agent.ground(ctx); // never throws; miss => { confident:false }
+  let grounding = await agent.ground(ctx); // never throws; miss => { confident:false }
 
   // The DRAFTER instead sees the full two-sided flow (both directions, labeled),
   // so a multi-turn reply fits what has already been said. See buildDraftTranscript.
@@ -507,6 +515,13 @@ export async function composeDraftForThread(
   // from this contact on any thread, and the refused files and any file record
   // on the open inbound messages. The honest-file rules read this, never the text.
   const fileCtx = buildFileContext(await contactFilesFor(store, t.contact_email), files, got.messages);
+  // Design 2026-12-02: the supplier final close asks nothing and is followed by
+  // quiet, so it never stands in for an owed file sentence (a file they mentioned
+  // that never arrived, or one we refused). That reply is a short follow-up.
+  if (supplierTouchOf(grounding) === 'final_close') {
+    const owedFiles = fileAsksOwed(fileCtx, latestInbound);
+    if (owedFiles.missing || owedFiles.refused) grounding = withSupplierTouch(grounding, 'follow_up');
+  }
 
   // Supplier lane (design 2026-11-14, 8.1): the register row, freshly merged
   // above, and our replies on every thread with this supplier, so a question
@@ -580,6 +595,8 @@ export async function composeDraftForThread(
 /** A held sourcing offer remembers the supplier item it quoted, so the send
  * can refuse it once that item has changed (aramid 53d7292e). */
 export function draftMetaFromGrounding(grounding: Grounding): DraftMeta | undefined {
+  // The supplier final close is keyed, so sending it quiets the address (design 2026-12-02).
+  if (supplierTouchOf(grounding) === 'final_close') return { template: SUPPLIER_CLOSE_TEMPLATE };
   if (grounding.holdReason !== 'sourcing_offer') return undefined;
   const pid = (grounding.data as { sourcingPid?: unknown } | undefined)?.sourcingPid;
   return typeof pid === 'string' && pid ? { sourcingPid: pid } : undefined;

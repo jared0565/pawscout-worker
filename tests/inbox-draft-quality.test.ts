@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hasFillerBookend, countWords, substanceWordCount, affirmsDelivery, statesDayRange, findDraftIssues, refineUntilClean, asksDoYouDeliver, claimsBusinessBiography, volunteersTradeDecline, owesBasketDelivery, promisesSupplier, supplierAsksOwed, asksSupplierLink, appendSupplierAsks, claimsFileReceived, invitesFiles, mentionsAttachment, fileAsksOwed, appendFileAsks, fileHoldReasons, FILE_MISSING_SENTENCE, FILE_REFUSED_SENTENCE, repeatsThanks, collapseRepeatedThanks } from '../src/inbox/draft-quality';
+import { hasFillerBookend, countWords, substanceWordCount, affirmsDelivery, statesDayRange, findDraftIssues, refineUntilClean, asksDoYouDeliver, claimsBusinessBiography, volunteersTradeDecline, owesBasketDelivery, promisesSupplier, supplierAsksOwed, asksSupplierLink, appendSupplierAsks, claimsFileReceived, invitesFiles, mentionsAttachment, fileAsksOwed, appendFileAsks, fileHoldReasons, FILE_MISSING_SENTENCE, FILE_REFUSED_SENTENCE, repeatsThanks, collapseRepeatedThanks, stripUnowedSupplierAsks } from '../src/inbox/draft-quality';
 import { SHARED_SCAFFOLDING } from '../src/inbox/agents/scaffolding';
 
 // The live fabrication this gate exists to catch (Azan's thread, 2026-07-05):
@@ -650,5 +650,43 @@ describe('honest replies about files (design 2026-11-14, section 6)', () => {
   it('the fixed sentences never echo a filename', () => {
     expect(FILE_MISSING_SENTENCE).toBe('Unfortunately the file you mentioned did not reach us. Could you send it again, or share a link to it?');
     expect(FILE_REFUSED_SENTENCE).toBe('We were not able to accept the file you sent. Could you send it as a PDF, or share a link to it?');
+  });
+});
+
+// Design 2026-12-02 (supplier sender memory): HoneybabyPet's draft dfddd3f3 asked
+// about dropshipping although the register said they do not dropship. The
+// backstop removes a question that is not owed; nothing else moves.
+describe('stripUnowedSupplierAsks', () => {
+  it('removes a dropshipping question that is not owed and keeps the rest byte for byte', () => {
+    expect(stripUnowedSupplierAsks('Thanks.\n\nDo you also offer dropshipping, meaning single orders? We keep your details on file.', { link: false, dropship: false }))
+      .toBe('Thanks.\n\nWe keep your details on file.');
+  });
+  it('never removes a statement about what is on file, only a question', () => {
+    expect(stripUnowedSupplierAsks('We have your website on file.', { link: false, dropship: false })).toBe('We have your website on file.');
+  });
+  it('keeps an owed link question', () => {
+    const body = 'Could you send us the link to your website, for our reference?';
+    expect(stripUnowedSupplierAsks(body, { link: true, dropship: false })).toBe(body);
+  });
+  it('drops a paragraph left empty', () => {
+    expect(stripUnowedSupplierAsks('Thanks.\n\nCould you send the link to your Alibaba store?\n\nDetails are on file.', { link: false, dropship: true }))
+      .toBe('Thanks.\n\nDetails are on file.');
+  });
+  it('the quality check asks the reviser to drop an unowed question, only when it is not owed', () => {
+    const body = 'Thanks for the update. Do you offer dropshipping?';
+    const flagged = (dropship: boolean) => findDraftIssues(body, { supplierLane: true, supplierOwes: { link: false, dropship } }).some((i) => i.includes('already told us'));
+    expect(flagged(false)).toBe(true);
+    expect(flagged(true)).toBe(false);
+  });
+});
+
+// Design 2026-12-02: the final close goes quiet afterwards, so it must never
+// invite more mail.
+describe('final close never invites files', () => {
+  it('flags a catalogue invitation on a final close only', () => {
+    const body = 'Thank you. Your details are on file. You are welcome to email over your catalogue.';
+    const flagged = (finalClose: boolean) => findDraftIssues(body, { supplierLane: true, finalClose }).some((i) => i.includes('last reply'));
+    expect(flagged(true)).toBe(true);
+    expect(flagged(false)).toBe(false);
   });
 });

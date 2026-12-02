@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { supplierAgent, SUPPLIER_PROMPT, OFF_NICHE_SUPPLIER_PROMPT, isOffNicheGrounding } from '../../src/inbox/agents/supplier';
+import { supplierAgent, SUPPLIER_PROMPT, OFF_NICHE_SUPPLIER_PROMPT, isOffNicheGrounding, supplierTouch, supplierOnFileText, supplierTouchOf } from '../../src/inbox/agents/supplier';
+import type { SupplierRow } from '../../src/inbox/supplier-register';
 import type { AgentContext } from '../../src/inbox/agents/types';
 import { agentFor } from '../../src/inbox/agents/registry';
 import { DEPARTMENT_SIGNATURES } from '../../src/inbox/draft';
@@ -92,5 +93,54 @@ describe('supplier lane', () => {
     expect(SUPPLIER_PROMPT).not.toContain('thank them for the specific range');
     expect(step2).toContain('in a few words');
     expect(step2).toContain('without thanking them again');
+  });
+});
+
+// Design 2026-12-02 (supplier sender memory): one supplier address often writes
+// on several threads (HoneybabyPet: four threads, four replies, the same two
+// questions re-asked). The grounding carries what is on file for the ADDRESS
+// and how many replies we have sent it on any thread.
+describe('supplier touch and on-file facts', () => {
+  it('picks the touch from our sent replies and the open questions', () => {
+    expect(supplierTouch(0, [])).toBe('first');
+    expect(supplierTouch(1, [])).toBe('follow_up');
+    expect(supplierTouch(2, [])).toBe('final_close');
+    expect(supplierTouch(3, ['do you need samples?'])).toBe('follow_up'); // a real question is answered, never closed
+    expect(supplierTouch(2, null)).toBe('follow_up');                       // unknown asks never close
+  });
+
+  it('states what is on file and how often we replied, and nothing without a row', () => {
+    const row = { website: 'https://x.test/', store_links: '[]', dropship: 'no' } as unknown as SupplierRow;
+    const text = supplierOnFileText(row, 3);
+    expect(text).toContain('https://x.test/');
+    expect(text).toContain('do not dropship');
+    expect(text).toContain('Do not ask');
+    expect(text).toContain('3 times');
+    expect(supplierOnFileText(null, 0)).toBe('');
+    expect(text).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('ground carries the touch and the facts, and degrades to a first reply when the reads fail', async () => {
+    const ctx = (getSupplier: () => Promise<unknown>, sent: () => Promise<string[]>, openAsks: string[] | null) =>
+      ({ store: { getSupplier, outboundBodiesForContact: sent }, contactEmail: 'x@y.com', reading: openAsks === null ? null : { openAsks } }) as unknown as AgentContext;
+    const g = await supplierAgent.ground(ctx(async () => ({ niche_fit: 'on-niche', website: 'https://x.test/', store_links: '[]', dropship: 'no' }), async () => ['a', 'b'], []));
+    expect(supplierTouchOf(g)).toBe('final_close');
+    expect(g.facts).toContain('https://x.test/');
+    const failed = await supplierAgent.ground(ctx(async () => { throw new Error('d1 down'); }, async () => { throw new Error('d1 down'); }, []));
+    expect(supplierTouchOf(failed)).toBe('first');
+    expect(failed.facts).toBe('');
+  });
+
+  it('adds the follow-up or final-close instructions to the prompt', () => {
+    const at = (touch: string) => ({ confident: true, facts: '', quotesFigure: false, data: { offNiche: false, touch, sentCount: 2 } });
+    expect(supplierAgent.promptFragment(at('final_close'))).toContain('At most 40 words');
+    expect(supplierAgent.promptFragment(at('final_close'))).toContain('Ask no question');
+    // The close stands alone, like the off-niche prompt: the full prompt's
+    // catalogue invitation and questions must not reach the last reply.
+    expect(supplierAgent.promptFragment(at('final_close'))).not.toContain('welcome to email over');
+    expect(supplierAgent.promptFragment(at('final_close'))).toContain('Do not invite a catalogue');
+    expect(supplierAgent.promptFragment(at('final_close'))).not.toMatch(/[\u2013\u2014]/);
+    expect(supplierAgent.promptFragment(at('follow_up'))).toContain('only what is new');
+    expect(supplierAgent.promptFragment(at('first'))).toBe(SUPPLIER_PROMPT);
   });
 });

@@ -161,6 +161,7 @@ export interface DraftQualityContext {
   supplierLane?: boolean;   // supplier lane: the reply must promise nothing (owner decision 2026-09-27)
   supplierOwes?: SupplierOwed; // supplier lane: the questions this reply must ask (owner decision 2026-09-28)
   offNiche?: boolean;       // supplier lane: the register files the sender off-niche (design 2026-11-14, 8.2)
+  finalClose?: boolean;     // supplier lane: our last reply to the address, so it invites nothing (design 2026-12-02)
   files?: FileContext;      // what the stored file rows say arrived (design 2026-11-14, section 6)
   openText?: string;        // the open inbound text, for the missing-file and refused-file rules
 }
@@ -196,6 +197,31 @@ export function supplierAsksOwed(
     link: !facts.website && facts.storeLinks.length === 0 && !prior.some(asksSupplierLink),
     dropship: (facts.kind === 'goods' || facts.kind === 'packaging') && facts.dropship === 'unknown' && !prior.some(asksDropship)
   };
+}
+
+// A sentence that ASKS something: a question mark, or an opener that asks.
+// "We have your website on file" is a statement and is never removed.
+const ASK_OPENER = /^(?:could|can|please|do you|would|will you|may we)\b/i;
+function isAskSentence(s: string): boolean { return s.includes('?') || ASK_OPENER.test(s.trim()); }
+
+/**
+ * Design 2026-12-02 (supplier sender memory): the mirror of appendSupplierAsks.
+ * A sentence asking for the link, or about dropshipping, when that is not owed
+ * (they told us on some thread, or we already asked) is removed. Every other
+ * sentence is kept as written, a paragraph left empty goes, and a paragraph
+ * with nothing removed is returned unchanged. Pure.
+ */
+export function stripUnowedSupplierAsks(bodyText: string, owed: SupplierOwed): string {
+  const unowed = (s: string) => isAskSentence(s) && ((!owed.link && asksSupplierLink(s)) || (!owed.dropship && asksDropship(s)));
+  const paragraphs = bodyText.split(/\n{2,}/);
+  const kept: string[] = [];
+  for (const p of paragraphs) {
+    const sentences = sentenceSpans(p).map((sp) => p.slice(sp.start, sp.end));
+    if (!sentences.some(unowed)) { kept.push(p); continue; }
+    const rest = sentences.filter((s) => !unowed(s)).join(' ');
+    if (rest.trim()) kept.push(rest);
+  }
+  return kept.join('\n\n');
 }
 
 /** Deterministic backstop: the fixed question for each owed ask the draft still
@@ -535,6 +561,13 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
     if (asks.length) {
       issues.push(`This supplier has not told us this yet and we have not asked. Keep the reply as it is and add a short question to ${asks.join(', and ')}. Ask nothing else and promise nothing.`);
     }
+    // Design 2026-12-02: the reverse, a question that is no longer owed.
+    if (stripUnowedSupplierAsks(bodyText, ctx.supplierOwes) !== bodyText) {
+      issues.push('This supplier has already told us their website or store link, or whether they dropship, or we have already asked, so do not ask again. Remove that question and keep the rest of the reply as it is.');
+    }
+  }
+  if (ctx.supplierLane && ctx.finalClose && invitesFiles(bodyText)) {
+    issues.push('This is our last reply to this supplier, and we will not reply again. Do not invite a catalogue, a price list or any file; say only that their details are on file.');
   }
   if (ctx.supplierLane && ctx.offNiche && invitesFiles(bodyText)) {
     issues.push('This supplier offers goods outside our range. Do not invite a catalogue or any file; say only that we have noted their details and keep them on file for future reference.');

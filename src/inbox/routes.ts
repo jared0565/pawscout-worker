@@ -5,7 +5,7 @@ import type { Env } from '../types';
 import { sendReply } from './send';
 import { composeDraftForThread } from './sweep';
 import { startSupplierBackfill, readBackfillCursor } from './supplier-backfill';
-import { SUPPLIER_STATUSES, type SupplierStatus } from './supplier-register';
+import { SUPPLIER_STATUSES, supplierFactsFor, type SupplierStatus } from './supplier-register';
 import { buildServiceProveFirst, buildSupplierAck, buildAccessDecline, buildOperationsDecline, buildCollaborationDecline, buildKeepToEmail, buildSignupInvite, detectRateAboveStandard, detectOffPlatformRequest, buildSecondTouch, type TouchTemplate } from './partnership';
 import { outboundBodies, repeatsPriorOutbound, type TouchKind } from './repeat';
 import { renderReplyHtml, openInboundText, greetingName } from './draft';
@@ -315,15 +315,22 @@ export async function applyDraftTemplate(db: D1Database, shop: string, threadId:
   const followup = key === 'signup_followup';
   const touchKey: TouchTemplate = followup ? 'signup_invite' : (key as TouchTemplate);
   let body: string;
+  let supplierLinkOnFile = false;
+  let supplierDropshipKnown = false;
   if (key === 'signup_invite') body = buildSignupInvite(name, { rateAbove, offPlatform });
   else if (followup) body = buildSecondTouch('signup_invite', name);
   else if (key === 'service_prove_first') body = buildServiceProveFirst(name);
   else if (key === 'operations_decline') body = buildOperationsDecline(name);
   else if (key === 'collaboration_decline') body = buildCollaborationDecline(name);
   else if (key === 'supplier_ack') {
-    // A supplier whose file we already hold is not asked for a catalogue again.
+    // A supplier whose file we already hold is not asked for a catalogue again,
+    // nor for a link or a dropshipping answer the register holds for the
+    // address (design 2026-12-02). A register read failure asks both, as before.
     const filesHeld = (await contactFilesFor(store, got.thread.contact_email)).some((f) => f.status === 'stored');
-    body = buildSupplierAck(name, { filesHeld });
+    const facts = supplierFactsFor(null, await store.getSupplier(got.thread.contact_email).catch(() => null));
+    supplierLinkOnFile = !!facts && (!!facts.website || facts.storeLinks.length > 0);
+    supplierDropshipKnown = facts?.dropship === 'yes' || facts?.dropship === 'no';
+    body = buildSupplierAck(name, { filesHeld, linkOnFile: supplierLinkOnFile, dropshipKnown: supplierDropshipKnown });
   }
   else if (key === 'access_decline') body = buildAccessDecline(name);
   else body = buildKeepToEmail(name);
@@ -339,7 +346,7 @@ export async function applyDraftTemplate(db: D1Database, shop: string, threadId:
   // The follow-up's body IS the second touch, but the first time the picker
   // sends it is not a repeat, so it carries no repeat hold (as before).
   const ladder: Array<{ body: string; touch: TouchKind }> = isFinal || followup ? [{ body, touch: 'first' }]
-    : [{ body, touch: 'first' }, { body: buildSecondTouch(touchKey, name), touch: 'second' }];
+    : [{ body, touch: 'first' }, { body: buildSecondTouch(touchKey, name, { supplierDetailsOnFile: supplierLinkOnFile && supplierDropshipKnown }), touch: 'second' }];
   const finalGone = isFinal && await store.hasSentTemplateDraft(threadId, ['collaboration_decline']);
   const touched = finalGone ? undefined : ladder.find((c) => !repeatsPriorOutbound(c.body, prior));
   if (!touched) {

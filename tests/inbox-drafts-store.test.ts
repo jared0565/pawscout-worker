@@ -86,6 +86,22 @@ describe('reply end-state store support', () => {
     expect(await s.hasSentTemplateDraft(tid, ['collaboration_decline'])).toBe(true);
     expect(await s.hasSentTemplateDraft(tid, ['partnership_decline'])).toBe(false);
   });
+  // Design 2026-12-02 (supplier sender memory): the supplier final close is
+  // known per ADDRESS, on any thread, by its key, whatever the text says.
+  it('hasSentTemplateDraftForContact finds a sent close on any thread of the address, never a pending one', async () => {
+    const s = new TenantStore(env.DB, SHOP);
+    const a = await thread(s, 'allen@honeybaby.test');
+    const b = await thread(s, 'allen@honeybaby.test');
+    const other = await thread(s, 'someone@else.test');
+    const id = await s.insertDraft({ threadId: a, bodyText: 'Owner edited this close by hand.', bodyHtml: '<p>x</p>', confidence: null, quotesPriceOrder: false, holdReasons: [], model: 'm', status: 'pending', meta: { template: 'supplier_close' } });
+    expect(await s.hasSentTemplateDraftForContact('allen@honeybaby.test', ['supplier_close'])).toBe(false);
+    await s.setDraftStatus(id, 'sent', { sentMessageId: '<c@activepaw.co.uk>', sentAt: '2026-12-02T10:00:00Z' });
+    expect(await s.hasSentTemplateDraftForContact('Allen@HoneyBaby.test', ['supplier_close'])).toBe(true);
+    expect(await s.hasSentTemplateDraftForContact('someone@else.test', ['supplier_close'])).toBe(false);
+    expect(await s.hasSentTemplateDraftForContact('allen@honeybaby.test', ['collaboration_decline'])).toBe(false);
+    expect(await s.hasSentTemplateDraftForContact('allen@honeybaby.test', [])).toBe(false);
+    expect(b && other).toBeTruthy();
+  });
   it('claimHandReplyAlert is true once per thread', async () => {
     const s = new TenantStore(env.DB, SHOP);
     const a = await thread(s, 'a@x.com');

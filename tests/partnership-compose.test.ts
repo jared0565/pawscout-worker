@@ -314,3 +314,32 @@ describe('detectAccessRequest', () => {
     ]) expect(detectAccessRequest(t), t).toBe(false);
   });
 });
+
+// Design 2026-12-02 (supplier sender memory): the console thank-you never asks
+// a supplier for what the register already holds for their address.
+describe('supplier ack skips what is on file', () => {
+  it('asks neither question when the link and the dropshipping answer are both on file', () => {
+    const body = buildSupplierAck('Allen', { linkOnFile: true, dropshipKnown: true });
+    expect(body).toContain('Thank you for informing us!');
+    expect(body).not.toMatch(/website|alibaba/i);
+    expect(body).not.toMatch(/dropship/i);
+    expect(body).not.toMatch(/\n\n\n/);
+  });
+  it('asks only the question still open', () => {
+    const linkKnown = buildSupplierAck('Allen', { linkOnFile: true });
+    expect(linkKnown).not.toMatch(/website|alibaba/i);
+    expect(linkKnown).toMatch(/dropshipping/i);
+    const dropKnown = buildSupplierAck('Allen', { dropshipKnown: true });
+    expect(dropKnown).toMatch(/website/i);
+    expect(dropKnown).not.toMatch(/dropship/i);
+  });
+  it('with nothing on file, the text is unchanged', () => {
+    expect(buildSupplierAck('Allen', {})).toBe(buildSupplierAck('Allen'));
+  });
+  it('the second touch drops its link and dropshipping sentence when both are on file', () => {
+    const t = buildSecondTouch('supplier_ack', 'Allen', { supplierDetailsOnFile: true });
+    expect(t).toContain('It is on file with your earlier details.');
+    expect(t).not.toMatch(/dropship|website/i);
+    expect(buildSecondTouch('supplier_ack', 'Allen')).toMatch(/dropshipping/i);
+  });
+});

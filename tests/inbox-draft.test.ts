@@ -13,6 +13,7 @@ describe('OUTPUT_CONTRACT paragraphs (design 2026-11-14, 7.4)', () => {
 });
 import { DEFAULT_INBOX } from '../src/inbox/types';
 import type { CategoryAgent, Grounding } from '../src/inbox/agents/types';
+import type { SupplierRow } from '../src/inbox/supplier-register';
 import { DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, type TenantConfig } from '../src/types';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
@@ -92,6 +93,33 @@ describe('renderReplyHtml', () => {
     const h = renderReplyHtml('click <a href="https://evil.com">here</a>');
     expect(h).toContain('&lt;a href=');
     expect(h).not.toContain('<a href="https://evil.com">here'); // the injected tag never survives as markup
+  });
+});
+
+// Design 2026-12-02 (supplier sender memory): the touch the supplier grounding
+// chose shapes the draft: a final close asks nothing, a follow-up is short.
+describe('draftReply, supplier touches', () => {
+  const supplier: CategoryAgent = { ...stubAgent, category: 'supplier', department: 'sourcing' };
+  const at = (touch: string): Grounding => ({ confident: true, facts: '', quotesFigure: false, data: { offNiche: false, touch, sentCount: 2 } });
+  const row = { website: 'https://x.test/', store_links: '[]', dropship: 'no', kind: 'goods', niche_fit: 'on-niche' } as unknown as SupplierRow;
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `word${i}`).join(' ') + '.';
+
+  it('a final close never keeps a question the register has already answered', async () => {
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    const llm = fakeLlm({ bodyText: 'Thank you, Allen. Your details are on file. Do you also offer dropshipping, meaning single orders?', confidence: 90, quotesPriceOrOrder: false });
+    const d = await draftReply(llm, store, CFG, { agent: supplier, grounding: at('final_close'), subject: 's', conversation: 'Thanks for keeping us on file.', latestMessage: 'Thanks for keeping us on file.', supplierRow: row, contactOutbound: ['a', 'b'] });
+    expect(d?.bodyText).not.toMatch(/dropship/i);
+    expect(d?.bodyText).toContain('Your details are on file.');
+  });
+
+  it('a follow-up over 60 words is sent back for a shorter one', async () => {
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    const llm = sequenceLlm([
+      { bodyText: words(80), confidence: 90, quotesPriceOrOrder: false },
+      { bodyText: 'Thank you. We have noted on file the new grooming brushes and travel bowls you described, for future reference.', confidence: 90, quotesPriceOrOrder: false },
+    ]);
+    const d = await draftReply(llm, store, CFG, { agent: supplier, grounding: at('follow_up'), subject: 's', conversation: 'More products for you.', latestMessage: 'More products for you.', supplierRow: row, contactOutbound: ['a'] });
+    expect(d?.bodyText).toContain('noted on file');
   });
 });
 

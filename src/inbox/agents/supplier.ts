@@ -12,6 +12,7 @@
 // Owner 2026-11-20: a "no" is worded as not for now ("not this time", "at the
 // moment"), never as a permanent no; the 2026-09-27 ban on "for now" is lifted.
 import type { CategoryAgent, Grounding } from './types';
+import type { SupplierRow } from '../supplier-register';
 
 export const SUPPLIER_PROMPT =
   'This sender offers to SUPPLY US goods, packaging or materials, or supply-chain services such as warehousing, fulfilment or logistics. They are a supplier, not a customer and not a partnership. ' +
@@ -39,6 +40,69 @@ export function isOffNicheGrounding(g: Grounding): boolean {
   return (g.data as { offNiche?: unknown } | undefined)?.offNiche === true;
 }
 
+// Design 2026-12-02 (supplier sender memory): one address often writes on
+// several threads, because a changed subject line opens a new one. What is on
+// file and how often we replied are counted for the ADDRESS, on every thread.
+
+/** Which reply this is to the address: the full first one, a short follow-up,
+ *  or the final close (owner rule: once our position is stated, ONE final
+ *  answer, then quiet). A real open question is answered, never closed, and
+ *  unknown open questions (no reading) never close either. */
+export type SupplierTouch = 'first' | 'follow_up' | 'final_close';
+
+export function supplierTouch(sentCount: number, openAsks: readonly string[] | null | undefined): SupplierTouch {
+  if (sentCount <= 0) return 'first';
+  if (sentCount >= 2 && Array.isArray(openAsks) && openAsks.length === 0) return 'final_close';
+  return 'follow_up';
+}
+
+/** The touch the supplier grounding chose; 'first' when it carries none. */
+export function supplierTouchOf(g: Grounding): SupplierTouch {
+  const t = (g.data as { touch?: unknown } | undefined)?.touch;
+  return t === 'follow_up' || t === 'final_close' ? t : 'first';
+}
+
+function storeLinksOf(row: SupplierRow): string[] {
+  try {
+    const v = JSON.parse(row.store_links ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : [];
+  } catch { return []; }
+}
+
+/** What the drafter is told is on file for this address, and how often we
+ *  replied. Plain facts only; '' when there is nothing to say. Pure. */
+export function supplierOnFileText(row: SupplierRow | null, sentCount: number): string {
+  const onFile: string[] = [];
+  if (row?.website) onFile.push(`their website ${row.website}`);
+  else if (row && storeLinksOf(row).length) onFile.push('their store link');
+  if (row?.dropship === 'yes') onFile.push('they said they offer dropshipping');
+  if (row?.dropship === 'no') onFile.push('they said they do not dropship');
+  const parts: string[] = [];
+  if (onFile.length) parts.push(`On file for this sender: ${onFile.join('; ')}. Do not ask for anything on file.`);
+  if (sentCount > 0) parts.push(`We have replied to this sender ${sentCount} ${sentCount === 1 ? 'time' : 'times'} before, on this or other threads.`);
+  return parts.join(' ');
+}
+
+/** DraftMeta.template on the final close: once one is sent to an address, the
+ *  supplier lane goes quiet for that address on every thread. */
+export const SUPPLIER_CLOSE_TEMPLATE = 'supplier_close';
+
+export const FOLLOW_UP_SUPPLIER_PROMPT =
+  'We have replied to this sender before. Answer only what is new in their latest message, in at most 60 words, and repeat no invitation or question from earlier replies.';
+
+// Standalone, like the off-niche prompt: the full prompt's catalogue invitation
+// and questions must never reach the last reply, because the address goes
+// quiet after it.
+export const FINAL_CLOSE_SUPPLIER_PROMPT =
+  'This sender is a supplier we have already replied to more than once, and this is our last reply to them. Thank them in a few words. If they asked to move to WhatsApp, a call or a meeting, say we keep supplier contact on email, not this time. Say their details are on file. ' +
+  'Do not invite a catalogue or any file, do not ask for links or about dropshipping, and do not mention files. Ask no question, invite nothing, promise nothing. At most 40 words.';
+
+/** The same grounding with another touch (the sweep steps a close down to a
+ *  follow-up while a file sentence is still owed). */
+export function withSupplierTouch(g: Grounding, touch: SupplierTouch): Grounding {
+  return { ...g, data: { ...(g.data as Record<string, unknown> | undefined), touch } };
+}
+
 export const supplierAgent: CategoryAgent = {
   category: 'supplier',
   displayName: 'Suppliers',
@@ -48,15 +112,31 @@ export const supplierAgent: CategoryAgent = {
   // Reads the register row, freshly merged from this thread's reading just
   // before. Only "off-niche" shortens the reply: "adjacent", no row, or a read
   // failure keep the full flow, and a failure never throws.
+  // Also our sent replies to the address on every thread (design 2026-12-02):
+  // either read failing degrades to a first reply with nothing claimed.
   async ground(ctx): Promise<Grounding> {
-    let offNiche = false;
+    let row: SupplierRow | null = null;
     try {
-      offNiche = (await ctx.store.getSupplier(ctx.contactEmail))?.niche_fit === 'off-niche';
+      row = await ctx.store.getSupplier(ctx.contactEmail);
     } catch (e) {
       console.warn(`supplier register read failed in ground: ${(e as Error).message}`);
     }
-    return { confident: true, facts: '', quotesFigure: false, data: { offNiche } };
+    let sentCount = 0;
+    try {
+      sentCount = (await ctx.store.outboundBodiesForContact(ctx.contactEmail)).length;
+    } catch (e) {
+      console.warn(`supplier outbound read failed in ground: ${(e as Error).message}`);
+    }
+    const offNiche = row?.niche_fit === 'off-niche';
+    const touch = supplierTouch(sentCount, ctx.reading?.openAsks);
+    return { confident: true, facts: supplierOnFileText(row, sentCount), quotesFigure: false, data: { offNiche, touch, sentCount } };
   },
-  promptFragment(g: Grounding): string { return isOffNicheGrounding(g) ? OFF_NICHE_SUPPLIER_PROMPT : SUPPLIER_PROMPT; },
+  promptFragment(g: Grounding): string {
+    if (isOffNicheGrounding(g)) return OFF_NICHE_SUPPLIER_PROMPT;
+    const touch = supplierTouchOf(g);
+    if (touch === 'final_close') return FINAL_CLOSE_SUPPLIER_PROMPT;
+    if (touch === 'follow_up') return `${SUPPLIER_PROMPT} ${FOLLOW_UP_SUPPLIER_PROMPT}`;
+    return SUPPLIER_PROMPT;
+  },
   deterministicAppendix(): string | null { return null; }
 };
