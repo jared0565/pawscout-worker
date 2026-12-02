@@ -121,12 +121,34 @@ describe('decideProfitAction (owner rule: net >= GBP2, price just under the comp
     if (a.kind === 'reprice') { expect(a.updates[0].toGbp).toBe(24.99); expect(a.updates[0].toGbp).toBeGreaterThan(12); expect(a.reason).toContain('cost-plus'); }
   });
 
-  it('KEEPS a healthy no-competitor item at its current price (does not lower a working price without market evidence)', () => {
-    // net well above the floor at 30, no competitor - we neither lower it (no evidence
-    // it is above market) nor touch it. "No competitor found" can mean we are the only
-    // seller as easily as an unmatched search, so a working price is left alone.
+  it('LOWERS a healthy no-competitor item to our cost-plus price', () => {
+    // Pricing sync (spec 7, 2026-12-02): with no market price the price follows our
+    // cost-plus rule both ways. 30 on a cost of 5 is far above our markup, and the
+    // rule price (12.99) still clears the floor, so it comes down.
     const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 30, costGbp: 5, rulePriceGbp: 12.99 }], competitor: null, profit: P });
+    expect(a.kind).toBe('reprice');
+    if (a.kind === 'reprice') { expect(a.updates[0].toGbp).toBe(12.99); expect(a.reason).toContain('lower'); expect(a.reason).toContain('cost-plus'); }
+  });
+
+  it('KEEPS within the 50p dead band', () => {
+    const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 13.2, costGbp: 5, rulePriceGbp: 12.99 }], competitor: null, profit: P });
     expect(a.kind).toBe('keep');
+  });
+
+  it('FLAGS a floor-clearing price when cost-plus would not clear the floor (owner 2026-12-02)', () => {
+    // 30 on a cost of 10 nets ~7.10 today, but our cost-plus price (15) would net
+    // under the floor. The owner's answer: flag it, leave the price, the owner decides.
+    const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 30, costGbp: 10, rulePriceGbp: 15 }], competitor: null, profit: P });
+    expect(a.kind).toBe('flag');
+    // The reason must not call a GBP 7 net "below the target": it says what is true.
+    expect(a.reason).toContain('at its current price');
+    expect(a.reason).not.toContain('below the GBP');
+  });
+
+  it('low-confidence market with a rule price follows cost', () => {
+    const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 30, costGbp: 5, rulePriceGbp: 12.99 }], competitor: { estimateGbp: 20, confidence: 'low' }, profit: P });
+    expect(a.kind).toBe('reprice');
+    if (a.kind === 'reprice') expect(a.updates[0].toGbp).toBe(12.99);
   });
 
   it('FLAGS a thin no-competitor item when even our cost-plus price cannot clear the floor', () => {

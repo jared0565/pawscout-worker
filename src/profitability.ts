@@ -405,19 +405,11 @@ export function decideProfitAction(input: {
   const worstGrossExVat = Math.min(...sellable.map((v) => v.priceGbp / (1 + p.vatRate) - v.costGbp));
   if (worstGrossExVat < 0) return { kind: 'drop', reason: 'sells below landed cost (loses money on the item itself) and there is no market data to reprice from' };
 
-  // Already profitable at its current price -> KEEP. We do not lower a working price
-  // with no evidence it is above market ("no competitor found" is ambiguous - it can
-  // mean we are the only seller as easily as an unmatched search), and we never
-  // speculate a raise above the current price when it is already clearing the floor.
-  if (worstNow >= floor) return { kind: 'keep', reason: `net >= GBP ${floor}/unit at its current price (no market data)` };
-
-  // Thin (below the floor) with no market price. Price it to our DEFENSIBLE cost-plus
-  // rule (the "market of one" = our standard markup on the real live cost) and keep it
-  // live - the owner's rule: with no competitor, compute the defensible shelf price
-  // rather than freezing or flagging. The raise is CAPPED at the rule (never speculate
-  // a premium above our own markup without a competitor signal the market bears more).
-  // Because net rises monotonically with price, clearing the floor at the rule means
-  // the rule sits above the current thin price, so this only ever RAISES.
+  // Pricing sync (spec 7, 2026-12-02): with no market price the price follows our
+  // DEFENSIBLE cost-plus rule (the "market of one" = our standard markup on the
+  // real live cost, each size on its own freight) in BOTH directions, so a cost
+  // fall reaches the shopper as surely as a cost rise. Never above our own markup
+  // without a competitor signal that the market bears more.
   const rules = sellable.map((v) => v.rulePriceGbp);
   if (rules.every((r) => typeof r === 'number' && (r as number) > 0)) {
     const worstAtRule = Math.min(...sellable.map((v) => liveNetGbp(v.rulePriceGbp as number, v.costGbp, p)));
@@ -427,12 +419,23 @@ export function decideProfitAction(input: {
         return { kind: 'keep', reason: `already at our cost-plus price, net >= GBP ${floor}/unit (no market data)` };
       }
       const target = Math.min(...updates.map((u) => u.toGbp));
-      return { kind: 'reprice', updates, reason: `raise to our cost-plus price GBP ${target.toFixed(2)} (no market data - our standard markup on real cost), net >= GBP ${floor}/unit` };
+      const dir = target > fromPrice ? 'raise' : 'lower';
+      return { kind: 'reprice', updates, reason: `${dir} to our cost-plus price GBP ${target.toFixed(2)} (no market data - our standard markup on real cost), net >= GBP ${floor}/unit` };
     }
+    // Our markup would net under the floor. Owner 2026-12-02: "flag it", even when
+    // the current price clears the floor; the price is left as it is.
+    if (worstNow >= floor) {
+      return { kind: 'flag', reason: `nets ~GBP ${worstNow.toFixed(2)}/unit at its current price, but our standard markup on real cost would net under the GBP ${floor} target (no market data) - your call` };
+    }
+    return { kind: 'flag', reason: `below the GBP ${floor} net target and even our standard markup can't clear it - your call` };
   }
 
-  // Even our standard markup cannot lift it to the floor (or no cost-plus price is
-  // available): a genuine human call, never an auto-archive on soft/no data.
+  // No cost-plus price available (legacy / no cost source): keep a price that
+  // already clears the floor; a thin one is the owner's call.
+  if (worstNow >= floor) return { kind: 'keep', reason: `net >= GBP ${floor}/unit at its current price (no market data)` };
+
+  // Thin with no cost-plus price: a genuine human call, never an auto-archive on
+  // soft/no data.
   return { kind: 'flag', reason: `below the GBP ${floor} net target and even our standard markup can't clear it - your call` };
 }
 
