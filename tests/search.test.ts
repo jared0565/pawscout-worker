@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
-import { searchBackfill, normalizeKeyword, relevanceMatch, keywordTokens, liveCjPasses, querySpecies, isLikelyPetProduct, isPetProductStrict, titleSignature, signaledCategory, categoryAdmitsLiveCj } from '../src/proxy/search';
+import { searchBackfill, stripCardPrices, ghostCardClearsFloor, type GhostCard, normalizeKeyword, relevanceMatch, keywordTokens, liveCjPasses, querySpecies, isLikelyPetProduct, isPetProductStrict, titleSignature, signaledCategory, categoryAdmitsLiveCj } from '../src/proxy/search';
 import { TenantStore } from '../src/tenant-store';
-import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, DEFAULT_INBOX, type TenantConfig } from '../src/types';
+import { DEFAULT_PROFIT, DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, DEFAULT_INBOX, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail, CjSearchItem } from '../src/cj';
 import { overseasClickPlan } from '../src/sourcing/lane-route';
 import { previewPricedDetail } from '../src/variant-freight';
@@ -519,5 +519,46 @@ describe('prohibited items and tracker honesty on storefront cards (owner 2026-1
     await row('W2', 'Dog Bark Control Collar Vibration', '<p>Modes: sound, vibration</p>');
     const cards = await searchBackfill(store, fakeCj([]), CFG, 'dog bark collar', 0, 12, { buyerCountry: 'GB', liveFallback: false });
     expect(cards.map((c) => c.pid)).toEqual(['W2']);
+  });
+});
+
+describe('search cards without a price (pricing sync, noprice=1)', () => {
+  it('stripCardPrices removes price from ghost and imported cards and keeps every other field', () => {
+    const cards: GhostCard[] = [
+      { pid: 'G1', title: 'Ghost', image: 'https://i/g.jpg', price: 12.99, state: 'ghost', url: null, delivery: { overseas: false, days: null } },
+      { pid: 'I1', title: 'Live', image: 'https://i/i.jpg', price: 19.99, state: 'imported', url: '/products/live', delivery: { overseas: true, days: '8-12' } },
+    ];
+    const out = stripCardPrices(cards);
+    expect(out.every((c) => !('price' in c))).toBe(true);
+    expect(out[1]).toEqual({ pid: 'I1', title: 'Live', image: 'https://i/i.jpg', state: 'imported', url: '/products/live', delivery: { overseas: true, days: '8-12' } });
+    expect(cards[0].price).toBe(12.99); // the input is not mutated
+  });
+
+  it('a live-feed ghost is gated on the route rate', async () => {
+    const PROFIT_CFG: TenantConfig = { ...CFG, profit: { ...DEFAULT_PROFIT, enabled: true, adShareOfRevenue: 0.1 } };
+    const ITEM = item({ pid: 'L1', nameEn: 'Dog Toy Rope Chew', sellPriceUsd: 10 });
+    // Sanity: the item clears the floor with no freight and fails it at the route rate.
+    expect(ghostCardClearsFloor({ sellPriceUsd: 10 }, PROFIT_CFG)).toBe(true);
+    expect(ghostCardClearsFloor({ sellPriceUsd: 10 }, PROFIT_CFG, 80)).toBe(false);
+    const cj = { search: async () => [], searchByWarehouse: async (_kw: string, cc: string) => (cc === 'GB' ? [ITEM] : []) } as unknown as CjClient;
+    const bare = new TenantStore(env.DB, 'a.myshopify.com');
+    expect((await searchBackfill(bare, cj, PROFIT_CFG, 'dog toy rope', 0, 12, { buyerCountry: 'GB' })).map((c) => c.pid)).toEqual(['L1']);
+    await bare.upsertLogisticsRoute({ from: 'GB', to: 'GB', channel: 'UK Local', transitMin: 1, transitMax: 3, agingRaw: '1-3', repVid: 'v', freightCostUsd: 80 });
+    expect((await searchBackfill(bare, cj, PROFIT_CFG, 'dog toy rope', 0, 12, { buyerCountry: 'GB' })).map((c) => c.pid)).toEqual([]);
+  });
+
+  it('a warehouse ghost with no stored freight is gated on the route rate from its origin, its price unchanged', async () => {
+    const PROFIT_CFG: TenantConfig = { ...CFG, profit: { ...DEFAULT_PROFIT, enabled: true, adShareOfRevenue: 0.1 } };
+    const store = new TenantStore(env.DB, 'a.myshopify.com');
+    await store.putWarehouseProduct({
+      cjPid: 'W9', category: 'Pet Supplies', title: 'Dog Toy Rope Chew', priceUsd: 10, listedNum: 100, stock: 50,
+      detailJson: JSON.stringify({ pid: 'W9', nameEn: 'Dog Toy Rope Chew', images: ['https://i/w9.jpg'], descriptionHtml: '', variants: [{ vid: 'w9v', name: 'Red', sellPriceUsd: 10, sku: 's' }], listedNum: 100, categoryName: 'Pet', origins: { GB: 50 }, origin: 'GB' }),
+    });
+    const run = () => searchBackfill(store, fakeCj([]), PROFIT_CFG, 'dog toy rope', 0, 12, { buyerCountry: 'GB', liveFallback: false });
+    const before = await run();
+    expect(before.map((c) => c.pid)).toEqual(['W9']);
+    expect(before[0].price).toBe(retailPriceGbp(10, CFG.pricing, 0));
+    await store.upsertLogisticsRoute({ from: 'GB', to: 'GB', channel: 'UK Local', transitMin: 1, transitMax: 3, agingRaw: '1-3', repVid: 'v', freightCostUsd: 80 });
+    expect((await run()).map((c) => c.pid)).toEqual([]);
   });
 });

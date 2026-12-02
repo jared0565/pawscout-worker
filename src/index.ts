@@ -56,7 +56,7 @@ import { listTrafficBoard, validateTrafficPayload, trafficChannelForUi } from '.
 import { getTrafficActivity, parseWindow } from './traffic-quality';
 import { verifyAppProxy } from './proxy/verify';
 import { verifyUnsubToken } from './retention';
-import { searchBackfill, normalizeKeyword } from './proxy/search';
+import { searchBackfill, normalizeKeyword, stripCardPrices } from './proxy/search';
 import { LlmClient, classifyKeyword, curateProduct, pickHeroImage, rewriteDescription } from './llm';
 import { buildPreview, getDetailPreferWarehouse, curateDetailImages, confirmAndImport, reconcileAddonVisibility, reconcileHeroImages, reconcileCatalogImages, reconcileDescriptions, reconcileCategories } from './proxy/import';
 import { setProductNote } from './proxy/product-note';
@@ -2206,12 +2206,15 @@ app.get('/proxy/search', async (c) => {
     // ghost cards may be added (inquiry sourcing, part D). Absent, nothing changes.
     const overseas = overseasFlag(c.env, c.req.query('overseas')) === '1';
     const products = await searchBackfill(p.store, cjFor(c.env, p), p.cfg, q, have, limit, { exclude, llm, ctx: c.executionCtx, buyerCountry, overseas });
+    // Pricing sync: noprice=1 (sent by a theme that shows no price on search
+    // cards) drops the price; the product page is the first price a shopper sees.
+    const noPrice = c.req.query('noprice') === '1';
     // W3: classify new keywords in the background (cached 30d) - the NEXT
     // search for this term benefits from category + synonyms. Never hot-path.
     if (llm.available && p.cfg.llm.enabled) {
       c.executionCtx.waitUntil(classifyKeyword(llm, p.store, p.cfg, normalizeKeyword(q)));
     }
-    return c.json({ ok: true, products });
+    return c.json({ ok: true, products: noPrice ? stripCardPrices(products) : products });
   } catch (e) {
     const detail = (e as Error).message; // CJ/auth failure reasons - never secret-bearing
     console.warn(`search backfill failed: ${detail}`);
