@@ -2848,6 +2848,24 @@ describe('live freight counter-check before the supplier order', () => {
     expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'freight-quoted')?.detail).toBe('CN->GB, 2 units: live USD 17.00 via CJPacket Special line (5-9 days); allowed for USD 17.77');
   });
 
+  it('a held mixed UK basket tells the owner the figure came from both the priced costs and the synced rate', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedRoute(store, 'CN', 'GB', 4.25);
+    await seedPriced(store, 'CJ1', 'S1', 'v1', 13.52);
+    await seedWarehouse(store, 'CJ2', 'S2', 'v2');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }, { sku: 'S2', quantity: 1, cjPid: 'CJ2' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: { subject: string; text: string }[] = [];
+    // allowed = 13.52 + 4.25 = 17.77; the hold line is 25% + USD 1 above it = 23.21
+    const cj = quoting(spy, [], async () => ({ priceUsd: 25, days: '5-9', name: 'CJPacket Special line' }));
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'), {
+      alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+    });
+    expect(r).toMatchObject({ submitted: 0, held: 1 });
+    expect(spy.create).toHaveLength(0);
+    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 25.00 (CJPacket Special line, 5-9 days) to deliver its 2 units CN->GB, against USD 17.77 allowed for from the delivery costs its products were priced on and the synced rate. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.');
+  });
+
   it('a UK order whose every line has a priced figure is checked against it even with no synced route rate', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedRoute(store, 'CN', 'GB', null);
