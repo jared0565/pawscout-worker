@@ -753,7 +753,9 @@ export class TenantStore {
       // orders that are gone, with nothing to come back and finish the job.
       const res = await this.db.batch([
         this.db.prepare(`DELETE FROM orders WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk),
-        this.db.prepare(`DELETE FROM order_events WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk)
+        this.db.prepare(`DELETE FROM order_events WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk),
+        // The sales invoice holds the customer's name, address and email.
+        this.db.prepare(`DELETE FROM sales_invoices WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk)
       ]);
       removed += res[0]?.meta.changes ?? 0;
     }
@@ -822,6 +824,8 @@ export class TenantStore {
       this.db.prepare(`DELETE FROM supplier_register WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM orders WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM order_events WHERE shop = ?1`).bind(this.shop),
+      this.db.prepare(`DELETE FROM sales_invoices WHERE shop = ?1`).bind(this.shop),
+      this.db.prepare(`DELETE FROM sales_invoice_seller WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM product_events WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM product_links WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM warehouse_products WHERE shop = ?1`).bind(this.shop),

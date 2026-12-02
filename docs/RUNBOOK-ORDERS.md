@@ -568,6 +568,35 @@ stock there. The email explains what PawScout already did about it (for
 example, hiding the item from sale) and suggests next steps (checking for a
 restock, telling the customer, or refunding).
 
+## Sales invoices
+
+Every paid order can have one sales invoice, a PDF, for the customer and for
+your own records.
+
+- **Who it is from.** Open "Sales invoice: who it is from" on the orders card
+  and enter the name, address and email to print at the top, then press Save
+  invoice details. Use the address you publish to customers. PawScout never
+  takes this from Shopify, whose billing address is your private one. No
+  invoice can be made until these are saved.
+- **Invoice** next to an order downloads its PDF. The first press makes the
+  invoice from the order as Shopify shows it at that moment; after that the
+  same invoice is downloaded every time. An invoice that exists is never
+  rewritten, not by a later change to the order and not by new seller
+  details. The invoice number is the order number with `INV-` in front.
+- **Send invoice** appears once the invoice exists, so you have seen it before
+  the customer does. It emails the PDF to the order's email address, takes a
+  second press within 8 seconds, and works once: an invoice is never emailed
+  twice. Nothing sends an invoice by itself.
+- **The shop's copy** is the record PawScout keeps: press Invoice at any time
+  to download it again. The order's timeline shows `invoice-issued` and
+  `invoice-sent`.
+
+PawScout refuses to make an invoice, and says why, when the order is not paid,
+is cancelled, has no items, was charged tax by Shopify (the shop is not VAT
+registered, and the invoice has no line for tax), or when its items, discount
+and delivery do not add up to its total. A refunded order gets no new invoice;
+PawScout does not make credit notes.
+
 ## What PawScout does not do
 
 - It does not pay the supplier automatically while Create-only is switched
