@@ -912,7 +912,10 @@ export async function refreshVariantFreight(
       out.quoted += quotedNow;
       out.products++;
       if (origin !== detail.origin && !quotedNow) continue; // moved, nothing measured from the new origin: retry next night
-      const next = setVariantFreight({ ...detail, origins, origin }, { ...known, ...quotes }, quotedNow ? new Date(now()).toISOString() : undefined);
+      // Spec 2.1: only `origin` is saved back. The live origins choose it, but the
+      // stored origins map feeds delivery profiles and market visibility later the
+      // same night, and one night of zero stock must not move a product off them.
+      const next = setVariantFreight({ ...detail, origin }, { ...known, ...quotes }, quotedNow ? new Date(now()).toISOString() : undefined);
       await store.updateWarehouseDetail(pid, JSON.stringify(next));
     } catch (e) {
       out.failed++;

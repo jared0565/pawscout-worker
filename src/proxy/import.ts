@@ -11,7 +11,7 @@ import { getPrimaryLocationId, setSupplierMetafields, MAX_TRACKED_QTY } from './
 import { bestLocalQty, HOME_MARKET_WAREHOUSES } from '../local-markets';
 import { debrandTitle, capTitle } from '../debrand';
 import { productNetAfterAds, undercutTarget, liveNetGbp, type CompetitorSignal } from '../profitability';
-import { freightForVariant, freightedDetail, withVariantFreight } from '../variant-freight';
+import { freightForVariant, freightedDetail, withVariantFreight, IMPORT_MAX_QUOTES } from '../variant-freight';
 
 export const IMPORT_TAG = 'cj-import';
 /** W-ADDON: hidden basket-fillers - buyable, but never browsable/searchable. */
@@ -261,7 +261,7 @@ export async function confirmAndImport(
   // held in the short cache) are reused; a size whose quote fails prices on the
   // highest quoted size; with no quote at all the synced route rate stands in.
   try {
-    detail = await freightedDetail(store, cj, cfg, detail, detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor), { pause: opts.pause });
+    detail = await freightedDetail(store, cj, cfg, detail, detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor), { pause: opts.pause, maxQuotes: IMPORT_MAX_QUOTES });
   } catch (e) {
     // Unknown freight degrades to the product-cost-only floor - never block the sale path.
     console.warn(`freight estimate failed for ${detail.pid}: ${(e as Error).message}`);

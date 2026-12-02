@@ -63,7 +63,11 @@ export async function quoteVariantFreight(
   cj: Pick<CjClient, 'freightEstimate'>,
   variants: CjVariant[],
   origin: string,
-  opts: { known?: Record<string, number>; maxQuotes?: number; pause?: (ms: number) => Promise<void>; canSpend?: () => boolean } = {}
+  opts: {
+    known?: Record<string, number>; maxQuotes?: number; pause?: (ms: number) => Promise<void>; canSpend?: () => boolean;
+    /** Called after each usable quote, so a caller can keep it before the next pause. */
+    onQuote?: (quotes: Record<string, number>) => Promise<void>;
+  } = {}
 ): Promise<{ quotes: Record<string, number>; failed: number }> {
   const pause = opts.pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const known = opts.known ?? {};
@@ -80,8 +84,10 @@ export async function quoteVariantFreight(
     await pause(CJ_CALL_GAP_MS);
     try {
       const f = await cj.freightEstimate(v.vid, origin, 'GB');
-      if (f && usable(f.priceUsd)) quotes[v.vid] = f.priceUsd;
-      else failed++;
+      if (f && usable(f.priceUsd)) {
+        quotes[v.vid] = f.priceUsd;
+        if (opts.onQuote) await opts.onQuote(quotes);
+      } else failed++;
     } catch {
       failed++;
     }
@@ -95,6 +101,11 @@ export const VARIANT_FREIGHT_CACHE_DAYS = 0.25;
 export const PREVIEW_MAX_QUOTES = 3;
 /** An inbox offer quotes at most this many sizes per item. */
 export const OFFER_MAX_QUOTES = 3;
+/** A background import quotes at most this many sizes (about 1.2 s each), so it
+ *  finishes inside the 30 s waitUntil after curation; the nightly stage fills the rest. */
+export const IMPORT_MAX_QUOTES = 6;
+/** Wall-clock budget for a preview's quotes, CJ retries included. */
+export const PREVIEW_BUDGET_MS = 4000;
 
 const cacheKey = (pid: string, origin: string) => `vfreight:${pid}:${origin}`;
 
@@ -109,7 +120,7 @@ export async function cachedVariantFreight(
   cj: Pick<CjClient, 'freightEstimate'>,
   detail: CjDetail,
   origin: string,
-  opts: { maxQuotes?: number; pause?: (ms: number) => Promise<void> } = {}
+  opts: { maxQuotes?: number; pause?: (ms: number) => Promise<void>; canSpend?: () => boolean } = {}
 ): Promise<Record<string, number>> {
   const key = cacheKey(detail.pid, origin);
   let cached: Record<string, number> = {};
@@ -124,10 +135,12 @@ export async function cachedVariantFreight(
   } catch { cached = {}; } // an unreadable cache is just a miss
   const stored = detail.origin === origin ? detail.variantFreightUsd ?? {} : {};
   const known = { ...cached, ...stored };
-  const { quotes } = await quoteVariantFreight(cj, detail.variants, origin, { known, maxQuotes: opts.maxQuotes, pause: opts.pause });
-  if (Object.keys(quotes).length) {
+  // Each quote is cached as it lands: a run the runtime cuts off (the import's
+  // waitUntil) keeps what it paid for, and the retry quotes only the rest.
+  const keep = async (quotes: Record<string, number>) => {
     try { await store.putSearchCache(key, JSON.stringify({ ...cached, ...quotes }), VARIANT_FREIGHT_CACHE_DAYS); } catch { /* cache only */ }
-  }
+  };
+  const { quotes } = await quoteVariantFreight(cj, detail.variants, origin, { known, maxQuotes: opts.maxQuotes, pause: opts.pause, canSpend: opts.canSpend, onQuote: keep });
   return { ...known, ...quotes };
 }
 
@@ -143,14 +156,15 @@ export async function freightedDetail(
   cfg: TenantConfig,
   detail: CjDetail,
   origin: string,
-  opts: { maxQuotes?: number; pause?: (ms: number) => Promise<void> } = {}
+  opts: { maxQuotes?: number; pause?: (ms: number) => Promise<void>; canSpend?: () => boolean } = {}
 ): Promise<CjDetail> {
   const figures = await cachedVariantFreight(store, cj, detail, origin, opts);
   if (Object.keys(figures).length) return setVariantFreight({ ...detail, origin }, figures);
   // Size figures measured from another warehouse never price this origin.
   const base: CjDetail = { ...detail, origin };
   if (detail.origin !== origin) delete base.variantFreightUsd;
-  const freightUsd = detail.freightUsd ?? await routeFreightUsd(store, cfg, origin);
+  // An unreadable route is no route: the page prices as it did before.
+  const freightUsd = detail.freightUsd ?? await routeFreightUsd(store, cfg, origin).catch(() => undefined);
   return freightUsd === undefined ? base : { ...base, freightUsd };
 }
 
@@ -166,8 +180,13 @@ export async function previewPricedDetail(
   cj: Pick<CjClient, 'freightEstimate'>,
   cfg: TenantConfig,
   detail: CjDetail,
-  opts: { pause?: (ms: number) => Promise<void> } = {}
+  opts: { pause?: (ms: number) => Promise<void>; now?: () => number; budgetMs?: number } = {}
 ): Promise<CjDetail> {
   const origin = detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor);
-  return freightedDetail(store, cj, cfg, detail, origin, { maxQuotes: PREVIEW_MAX_QUOTES, pause: opts.pause });
+  // A shopper is waiting: stop starting quotes once the budget is spent (CJ
+  // retries on a 429 can stretch one quote to several seconds).
+  const now = opts.now ?? Date.now;
+  const start = now();
+  const budget = opts.budgetMs ?? PREVIEW_BUDGET_MS;
+  return freightedDetail(store, cj, cfg, detail, origin, { maxQuotes: PREVIEW_MAX_QUOTES, pause: opts.pause, canSpend: () => now() - start < budget });
 }

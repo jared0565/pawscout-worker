@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { env, applyD1Migrations } from 'cloudflare:test';
+import { env, applyD1Migrations, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { searchBackfill, stripCardPrices, ghostCardClearsFloor, type GhostCard, normalizeKeyword, relevanceMatch, keywordTokens, liveCjPasses, querySpecies, isLikelyPetProduct, isPetProductStrict, titleSignature, signaledCategory, categoryAdmitsLiveCj } from '../src/proxy/search';
 import { TenantStore } from '../src/tenant-store';
 import { DEFAULT_PROFIT, DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, DEFAULT_INBOX, type TenantConfig } from '../src/types';
@@ -8,6 +8,9 @@ import { overseasClickPlan } from '../src/sourcing/lane-route';
 import { previewPricedDetail } from '../src/variant-freight';
 import { buildPreview } from '../src/proxy/import';
 import { retailPriceGbp } from '../src/pricing';
+import { app } from '../src/index';
+import { signAppProxy } from '../src/proxy/verify';
+import type { Env } from '../src/types';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
 
@@ -560,5 +563,42 @@ describe('search cards without a price (pricing sync, noprice=1)', () => {
     expect(before[0].price).toBe(retailPriceGbp(10, CFG.pricing, 0));
     await store.upsertLogisticsRoute({ from: 'GB', to: 'GB', channel: 'UK Local', transitMin: 1, transitMax: 3, agingRaw: '1-3', repVid: 'v', freightCostUsd: 80 });
     expect((await run()).map((c) => c.pid)).toEqual([]);
+  });
+});
+
+describe('/proxy/search noprice=1 (HTTP, pricing sync)', () => {
+  const SECRET = 'shpss_proxy_secret';
+  const SHOP = 'a.myshopify.com';
+  async function seed() {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.upsertTenant({ accessTokenEnc: 'tok', dekWrapped: 'd', scopes: 's' });
+    await store.seedConfig(CFG);
+    await store.putWarehouseProduct({
+      cjPid: 'W7', category: 'Pet Supplies', title: 'Dog Toy Rope Chew', priceUsd: 10, listedNum: 100, stock: 50,
+      detailJson: JSON.stringify({ pid: 'W7', nameEn: 'Dog Toy Rope Chew', images: ['https://i/w7.jpg'], descriptionHtml: '', variants: [{ vid: 'w7v', name: 'Red', sellPriceUsd: 10, sku: 's' }], listedNum: 100, categoryName: 'Pet', origins: { GB: 50 }, origin: 'GB', freightUsd: 0 }),
+    });
+  }
+  async function get(extra: Record<string, string>) {
+    // limit=1 and one matching warehouse row: the live CJ feed is never reached.
+    const params = { shop: SHOP, path_prefix: '/apps/pawscout', timestamp: String(Math.floor(Date.now() / 1000)), q: 'dog toy rope', limit: '1', ...extra };
+    const u = new URL('https://pawscout.example.com/proxy/search');
+    for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+    u.searchParams.set('signature', await signAppProxy(params, SECRET));
+    const ctx = createExecutionContext();
+    const res = await app.request(u.toString(), {}, { ...env, SHOPIFY_API_SECRET: SECRET } as unknown as Env, ctx);
+    const body = (await res.json()) as { ok: boolean; error?: string; products: GhostCard[] };
+    await waitOnExecutionContext(ctx);
+    return body;
+  }
+
+  it('noprice=1 returns cards with no price; without it cards are unchanged', async () => {
+    await seed();
+    const plain = await get({});
+    expect(plain).toMatchObject({ ok: true });
+    expect(plain.products.map((c) => c.pid)).toEqual(['W7']);
+    expect(plain.products[0].price).toBe(retailPriceGbp(10, CFG.pricing, 0));
+    const bare = await get({ noprice: '1' });
+    expect(bare.products.map((c) => c.pid)).toEqual(['W7']);
+    expect('price' in bare.products[0]).toBe(false);
   });
 });

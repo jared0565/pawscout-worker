@@ -69,7 +69,9 @@ describe('refreshVariantFreight (nightly per-size freight)', () => {
     expect(d.freightUsd).toBe(5.4);
     expect(d.freightQuotedAt).toBe('2026-12-03T04:20:00.000Z');
     expect(d.origin).toBe('CN');
-    expect(d.origins).toEqual({ CN: 500 });
+    // Spec 2.1: only `origin` is saved back. The stored origins map drives delivery
+    // profiles and market visibility later the same night, so the stage leaves it.
+    expect(d.origins).toEqual({ GB: 50 });
     const wh = await s.getWarehouseProduct('p1');
     expect(wh!.stock).toBe(2);
     expect(wh!.status).toBe('low_stock');

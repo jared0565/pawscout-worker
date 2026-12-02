@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin" />
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
-import { freightForVariant, withVariantFreight, setVariantFreight, quoteVariantFreight, cachedVariantFreight, freightedDetail, CJ_CALL_GAP_MS } from '../src/variant-freight';
+import { freightForVariant, withVariantFreight, setVariantFreight, quoteVariantFreight, cachedVariantFreight, freightedDetail, previewPricedDetail, CJ_CALL_GAP_MS, IMPORT_MAX_QUOTES, PREVIEW_BUDGET_MS } from '../src/variant-freight';
 import { TenantStore } from '../src/tenant-store';
 import { DEFAULT_FULFIL, DEFAULT_FLOORS, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail } from '../src/cj';
@@ -172,5 +172,55 @@ describe('cachedVariantFreight and freightedDetail (D1)', () => {
     const out = await freightedDetail(store(), cjFake(calls, () => 3), CFG, detail2('a', 'b', 'c', 'd', 'e', 'f'), 'CN', { maxQuotes: 3, pause: noPause });
     expect(calls).toHaveLength(3);
     expect(Object.keys(out.variantFreightUsd ?? {})).toHaveLength(3);
+  });
+});
+
+describe('review fixes: cut-off safety, preview budget, route-read guard', () => {
+  beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
+  const store = () => new TenantStore(env.DB, 'a.myshopify.com');
+  const CFG = { fulfil: DEFAULT_FULFIL, floors: DEFAULT_FLOORS } as unknown as TenantConfig;
+
+  it('keeps each quote in the cache as it lands, so a cut-off run is not lost', async () => {
+    const s = store();
+    const d = detail2('a', 'b', 'c', 'd');
+    let pauses = 0;
+    // The runtime cancelling the import mid-loop: the third pause never returns.
+    const cutOff = async () => { if (++pauses === 3) throw new Error('cancelled'); };
+    await expect(cachedVariantFreight(s, cjFake([]), d, 'CN', { pause: cutOff })).rejects.toThrow('cancelled');
+    const retry: string[] = [];
+    const all = await cachedVariantFreight(s, cjFake(retry), d, 'CN', { pause: noPause });
+    expect(retry.map((c) => c.split(':')[0])).toEqual(['c', 'd']); // a and b came from the cache
+    expect(Object.keys(all).sort()).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('an import quotes at most IMPORT_MAX_QUOTES sizes (the nightly stage fills the rest)', async () => {
+    const vids = Array.from({ length: IMPORT_MAX_QUOTES + 4 }, (_, i) => `s${i}`);
+    const calls: string[] = [];
+    await freightedDetail(store(), cjFake(calls), CFG, detail2(...vids), 'CN', { pause: noPause, maxQuotes: IMPORT_MAX_QUOTES });
+    expect(calls).toHaveLength(IMPORT_MAX_QUOTES);
+    expect(IMPORT_MAX_QUOTES).toBeLessThanOrEqual(8); // about 1.2 s each inside a 30 s waitUntil
+  });
+
+  it('the preview stops quoting when its time budget is spent', async () => {
+    let t = 0;
+    const now = () => t;
+    const calls: string[] = [];
+    // Each quote takes 2.5 s on the fake clock: quotes start at 0 s and 2.5 s, none at 5 s.
+    const slow = async () => { t += 2500; };
+    await previewPricedDetail(store(), cjFake(calls), CFG, { ...detail2('a', 'b', 'c'), origin: 'CN' }, { pause: slow, now });
+    expect(PREVIEW_BUDGET_MS).toBe(4000);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('a route read that throws never fails the preview: it prices as before', async () => {
+    const broken = {
+      getSearchCache: async () => null,
+      putSearchCache: async () => undefined,
+      getLogisticsRoute: async () => { throw new Error('D1 down'); },
+    } as unknown as TenantStore;
+    const d = { ...detail2('a'), origin: 'CN' };
+    const out = await freightedDetail(broken, cjFake([], () => null), CFG, d, 'CN', { pause: noPause });
+    expect(out.freightUsd).toBeUndefined();
+    expect(out.origin).toBe('CN');
   });
 });
