@@ -11,6 +11,7 @@ import { getPrimaryLocationId, setSupplierMetafields, MAX_TRACKED_QTY } from './
 import { bestLocalQty, HOME_MARKET_WAREHOUSES } from '../local-markets';
 import { debrandTitle, capTitle } from '../debrand';
 import { productNetAfterAds, undercutTarget, liveNetGbp, type CompetitorSignal } from '../profitability';
+import { freightForVariant, freightedDetail, withVariantFreight } from '../variant-freight';
 
 export const IMPORT_TAG = 'cj-import';
 /** W-ADDON: hidden basket-fillers - buyable, but never browsable/searchable. */
@@ -62,7 +63,7 @@ export function resolveCategory(cfg: TenantConfig, detail: { categoryName: strin
 export function buildPreview(detail: CjDetail, cfg: TenantConfig, state: string, handle: string | null): PreviewProduct {
   const variants = dedupeVariantNames(detail.variants).map((v) => ({
     name: v.name,
-    price: retailPriceGbp(v.sellPriceUsd, cfg.pricing, detail.freightUsd)
+    price: retailPriceGbp(v.sellPriceUsd, cfg.pricing, freightForVariant(detail, v.vid))
   }));
   return {
     pid: detail.pid,
@@ -175,6 +176,8 @@ export async function confirmAndImport(
      *  the 15-min agent reuses the same signal later at no extra spend). Only
      *  consulted when profit.competitionCheckOnImport is on. */
     competitorCheck?: (detail: CjDetail, ourRetailGbp: number) => Promise<CompetitorSignal | null>;
+    /** CJ pacing between per-size freight quotes (tests pass a no-op). */
+    pause?: (ms: number) => Promise<void>;
   } = {}
 ): Promise<CjDetail | null> {
   // Prohibited items first (owner 2026-10-02): an aversive training device is
@@ -252,20 +255,16 @@ export async function confirmAndImport(
     }
     detail = curated;
   }
-  // Freight-aware floor + origin badge: capture once at import time (ghost
-  // clicks arrive without it; warehouse promotions already carry it).
-  if (detail.freightUsd === undefined) {
-    detail = { ...detail, origin: detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor) };
-    const vid = detail.variants[0]?.vid;
-    if (vid && vid !== 'default') {
-      try {
-        const f = await cj.freightEstimate(vid, detail.origin);
-        if (f) detail = { ...detail, freightUsd: f.priceUsd };
-      } catch (e) {
-        // Unknown freight degrades to the product-cost-only floor - never block the sale path.
-        console.warn(`freight estimate failed for ${detail.pid}: ${(e as Error).message}`);
-      }
-    }
+  // Freight-aware floor + origin badge (pricing sync 2026-12-02): every size is
+  // priced on its OWN freight quote from the dispatch origin. Sizes already known
+  // (stored from the same origin, or quoted moments ago by the product preview and
+  // held in the short cache) are reused; a size whose quote fails prices on the
+  // highest quoted size; with no quote at all the synced route rate stands in.
+  try {
+    detail = await freightedDetail(store, cj, cfg, detail, detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor), { pause: opts.pause });
+  } catch (e) {
+    // Unknown freight degrades to the product-cost-only floor - never block the sale path.
+    console.warn(`freight estimate failed for ${detail.pid}: ${(e as Error).message}`);
   }
   // Local-for-local gate (the owner's governing model, locked 2026-07-05):
   // every import lane is bound to a set of LOCAL warehouses - the home
@@ -336,7 +335,7 @@ export async function confirmAndImport(
   // => import it as a REVIEW DRAFT (observe mode), never hard-reject.
   const profit = cfg.profit;
   if (profit?.enabled) {
-    const net = productNetAfterAds(detail.variants, cfg.pricing, detail.freightUsd, profit);
+    const net = productNetAfterAds(withVariantFreight(detail.variants, detail), cfg.pricing, detail.freightUsd, profit);
     let failReason: string | null = null;
     if (net?.belowFloor) {
       failReason = `net GBP ${net.worstNetGbp.toFixed(2)} (${Math.round(net.worstNetPct * 100)}%) at our rule price`;
@@ -353,8 +352,8 @@ export async function confirmAndImport(
           const scale = target / net.fromRetailGbp;
           const sellable = detail.variants.filter((v) => Number.isFinite(v.sellPriceUsd) && v.sellPriceUsd > 0);
           const worstAtBest = Math.min(...sellable.map((v) => liveNetGbp(
-            retailPriceGbp(v.sellPriceUsd, cfg.pricing, detail.freightUsd) * scale,
-            landedCostGbp(v.sellPriceUsd, cfg.pricing, detail.freightUsd),
+            retailPriceGbp(v.sellPriceUsd, cfg.pricing, freightForVariant(detail, v.vid)) * scale,
+            landedCostGbp(v.sellPriceUsd, cfg.pricing, freightForVariant(detail, v.vid)),
             profit
           )));
           if (worstAtBest < profit.minNetAfterAdsGbp) {
@@ -459,15 +458,15 @@ export async function importProduct(
       title: capTitle(debrandTitle(detail.nameEn)),
       descriptionHtml: detail.descriptionHtml,
       status: publish ? 'ACTIVE' : 'DRAFT',
-      tags: [IMPORT_TAG, `cj-pid-${detail.pid}`, ...(opts.marketTag ? [opts.marketTag] : []), ...(opts.extraTags ?? []), ...(isAddon ? [ADDON_TAG] : []), ...(detail.petClass ? [`cj-species-${detail.petClass}`] : []), ...(browseCat && cfg.collectionMap[browseCat] ? [cfg.collectionMap[browseCat].tag] : []), ...(!isAddon && productAffiliateEligible(variants, cfg.pricing, detail.freightUsd) ? [AFFILIATE_ELIGIBLE_TAG] : [])],
+      tags: [IMPORT_TAG, `cj-pid-${detail.pid}`, ...(opts.marketTag ? [opts.marketTag] : []), ...(opts.extraTags ?? []), ...(isAddon ? [ADDON_TAG] : []), ...(detail.petClass ? [`cj-species-${detail.petClass}`] : []), ...(browseCat && cfg.collectionMap[browseCat] ? [cfg.collectionMap[browseCat].tag] : []), ...(!isAddon && productAffiliateEligible(withVariantFreight(variants, detail), cfg.pricing, detail.freightUsd) ? [AFFILIATE_ELIGIBLE_TAG] : [])],
       files: detail.images.slice(0, MAX_IMAGES).map((src) => ({ originalSource: src, contentType: 'IMAGE' })),
       productOptions: [{ name: optionName, values: multi ? variants.map((v) => ({ name: v.name })) : [{ name: 'Default Title' }] }],
       variants: variants.map((v) => ({
         optionValues: [{ optionName, name: multi ? v.name : 'Default Title' }],
-        price: retailPriceGbp(v.sellPriceUsd, cfg.pricing, detail.freightUsd).toFixed(2),
+        price: retailPriceGbp(v.sellPriceUsd, cfg.pricing, freightForVariant(detail, v.vid)).toFixed(2),
         sku: v.sku || undefined,
         // Honest landed COGS → Shopify "Cost per item" at import (admin-only).
-        inventoryItem: { cost: landedCostGbp(v.sellPriceUsd, cfg.pricing, detail.freightUsd).toFixed(2), ...(locationId ? { tracked: true } : {}) },
+        inventoryItem: { cost: landedCostGbp(v.sellPriceUsd, cfg.pricing, freightForVariant(detail, v.vid)).toFixed(2), ...(locationId ? { tracked: true } : {}) },
         ...(locationId
           ? {
               inventoryPolicy: 'DENY',

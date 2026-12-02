@@ -784,18 +784,12 @@ export async function backfillOriginSignatures(
       if (!detail || !detail.variants.length) continue;
       const origins = detail.origins ?? {};
       if (!Object.values(origins).some((n) => n > 0)) continue; // no stocked origin at CJ - stays on the default profile
-      if (detail.freightUsd === undefined) {
+      if (!detail.variantFreightUsd) {
+        // Pricing sync: every size quoted from the chosen origin (failures are
+        // counted inside, never a zero; the nightly variant-freight stage retries).
         detail = { ...detail, origin: detail.origin ?? chooseOrigin(detail, cfg.floors.stockFloor) };
-        const vid = detail.variants[0]?.vid;
-        if (vid && vid !== 'default') {
-          try {
-            await pause(1100);
-            const f = await cj.freightEstimate(vid, detail.origin);
-            if (f) detail = { ...detail, freightUsd: f.priceUsd };
-          } catch (e) {
-            console.warn(`origin backfill freight estimate failed for ${row.cj_pid}: ${(e as Error).message}`);
-          }
-        }
+        const { quotes } = await quoteVariantFreight(cj, detail.variants, detail.origin!, { pause });
+        detail = setVariantFreight(detail, quotes);
       }
       await store.putWarehouseProduct({
         cjPid: row.cj_pid,
@@ -1087,16 +1081,10 @@ export async function replenishWarehouse(
     // freight at admission so the pricing min-margin sees true landed cost.
     const origin = chooseOrigin(admittedDetail, cfg.floors.stockFloor);
     admittedDetail = { ...admittedDetail, origin };
-    const freightVid = admittedDetail.variants[0]?.vid;
-    if (freightVid && freightVid !== 'default' && cjCalls < maxCjCalls) {
-      await spend();
-      try {
-        const f = await cj.freightEstimate(freightVid, origin);
-        if (f) admittedDetail = { ...admittedDetail, freightUsd: f.priceUsd };
-      } catch (e) {
-        console.warn(`freight estimate failed for ${item.pid}: ${(e as Error).message}`);
-      }
-    }
+    // Pricing sync: EVERY size quoted (cheapest first) while the CJ budget allows;
+    // the import quotes any size admission could not afford.
+    const { quotes } = await quoteVariantFreight(cj, admittedDetail.variants, origin, { pause: spend, canSpend: () => cjCalls < maxCjCalls });
+    admittedDetail = setVariantFreight(admittedDetail, quotes);
 
     await store.putWarehouseProduct({
       cjPid: item.pid,

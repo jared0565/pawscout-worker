@@ -160,6 +160,38 @@ describe('replenishWarehouse', () => {
   });
 
 
+  // Pricing sync: admission quotes EVERY size, inside the CJ call budget.
+  function sizesFake(counters: { search: number; detail: number; stock: number; freight: number }): CjClient {
+    const base = fakeCj(items(1), counters);
+    return {
+      ...base,
+      detail: async (pid: string) => {
+        counters.detail++;
+        return { ...detailOf(pid), variants: ['a', 'b', 'c'].map((x, i) => ({ vid: `${pid}-${x}`, name: x, sellPriceUsd: 10 + i, sku: `${pid}-${x}`, stock: 50 })) };
+      },
+      freightEstimate: async (vid: string) => { counters.freight++; return { priceUsd: vid.endsWith('a') ? 2 : vid.endsWith('b') ? 3 : 4, days: '4-7', name: 'Line' }; }
+    } as unknown as CjClient;
+  }
+
+  it('admission quotes every size and stores each figure', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const counters = { search: 0, detail: 0, stock: 0, freight: 0 };
+    await replenishWarehouse(store, sizesFake(counters), CFG, { pause: async () => {} });
+    const stored = JSON.parse((await store.getWarehouseProduct('p0'))!.detail) as CjDetail;
+    expect(stored.variantFreightUsd).toEqual({ 'p0-a': 2, 'p0-b': 3, 'p0-c': 4 });
+    expect(stored.freightUsd).toBe(4);
+  });
+
+  it('admission stops quoting sizes when the CJ budget is spent', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const counters = { search: 0, detail: 0, stock: 0, freight: 0 };
+    // 1 search + 1 detail leaves room for exactly one freight quote.
+    await replenishWarehouse(store, sizesFake(counters), CFG, { pause: async () => {}, maxCjCalls: 3 });
+    expect(counters.freight).toBe(1);
+    const stored = JSON.parse((await store.getWarehouseProduct('p0'))!.detail) as CjDetail;
+    expect(stored.variantFreightUsd).toEqual({ 'p0-a': 2 });
+  });
+
   it('fills a category to warehouseDepth with gated, stocked products', async () => {
     const store = new TenantStore(env.DB, SHOP);
     const counters = { search: 0, detail: 0, stock: 0 };

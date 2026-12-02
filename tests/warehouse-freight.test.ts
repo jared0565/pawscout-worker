@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
-import { backfillWarehouseFreight } from '../src/jobs';
+import { backfillWarehouseFreight, backfillOriginSignatures } from '../src/jobs';
 import type { CjClient, CjDetail } from '../src/cj';
 import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, type TenantConfig } from '../src/types';
 import { DEFAULT_INBOX } from '../src/inbox/types';
@@ -120,5 +120,30 @@ describe('backfillWarehouseFreight', () => {
     const n = await backfillWarehouseFreight(s, cjMock({ freightUsd: 4 }), CFG, { ...noPause, limit: 2 });
     expect(n).toBe(2);
     expect((await s.importedRowsWithoutFreight()).length).toBe(2);
+  });
+});
+
+describe('backfillOriginSignatures (pricing sync)', () => {
+  it('origin backfill quotes every size', async () => {
+    const s = store();
+    await s.putLink({ cjPid: 'p1', state: 'imported', shopifyProductId: 'gid://shopify/Product/p1' });
+    const fresh = {
+      ...detailOf('p1', { origins: { CN: 500 } }),
+      variants: [
+        { vid: 'v1', name: 'S', sku: 's1', sellPriceUsd: 8, stock: 20 },
+        { vid: 'v2', name: 'L', sku: 's2', sellPriceUsd: 9, stock: 20 },
+      ],
+    } as unknown as CjDetail;
+    const calls: string[] = [];
+    const cj = {
+      detail: async () => fresh,
+      freightEstimate: async (vid: string, origin: string) => { calls.push(`${vid}:${origin}`); return { name: 'Line', priceUsd: vid === 'v1' ? 3 : 5, days: '4-7' }; }
+    } as unknown as CjClient;
+    const n = await backfillOriginSignatures(s, cj, CFG, noPause);
+    expect(n).toBe(1);
+    expect(calls.sort()).toEqual(['v1:CN', 'v2:CN']);
+    const d = JSON.parse((await s.getWarehouseProduct('p1'))!.detail) as CjDetail;
+    expect(d.variantFreightUsd).toEqual({ v1: 3, v2: 5 });
+    expect(d.freightUsd).toBe(5);
   });
 });
