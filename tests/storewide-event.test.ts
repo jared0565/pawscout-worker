@@ -195,4 +195,22 @@ describe('event feed: generatedAt and markets', () => {
     const admin = (async () => { throw new Error('Access denied for markets field'); }) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
     await expect(fetchDiscountMarkets(admin, ['ANY'])).resolves.toEqual({});
   });
+
+  it('fetchDiscountMarkets says WHY markets were left out (a silent soft-fail cannot be diagnosed on production)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const failing = (async () => { throw new Error('Access denied for markets field'); }) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
+      await fetchDiscountMarkets(failing, ['BOXINGSALE']);
+      const missing = (async () => ({ codeDiscountNodeByCode: null })) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
+      await fetchDiscountMarkets(missing, ['GONE']);
+      const odd = (async () => ({ codeDiscountNodeByCode: { codeDiscount: { __typename: 'DiscountCodeBasic', context: { __typename: 'DiscountContextUnknown' } } } })) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
+      await fetchDiscountMarkets(odd, ['ODD']);
+      const lines = warn.mock.calls.map((c) => String(c[0]));
+      expect(lines.some((l) => l.includes('BOXINGSALE') && l.includes('Access denied for markets field'))).toBe(true);
+      expect(lines.some((l) => l.includes('GONE') && /no discount/i.test(l))).toBe(true);
+      expect(lines.some((l) => l.includes('ODD') && l.includes('DiscountContextUnknown'))).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
