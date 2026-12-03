@@ -108,7 +108,7 @@ export function affiliateEligible(retailGbp: number, cogsGbp: number, f: Affilia
 }
 
 /** Round UP to the nearest .99 ending - never down past the computed price. */
-function round99(x: number): number {
+export function round99(x: number): number {
   const candidate = Math.ceil(x) - 0.01;
   const r = candidate >= x ? candidate : Math.ceil(x) + 0.99;
   return Math.round(r * 100) / 100;
