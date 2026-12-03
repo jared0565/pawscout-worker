@@ -242,8 +242,9 @@ export async function fetchDiscountMarkets(admin: AdminGraphql, codes: string[])
   for (const code of [...new Set(codes)]) {
     try {
       const data = await admin(DISCOUNT_CONTEXT_QUERY, { code });
-      const node = data.codeDiscountNodeByCode as { codeDiscount?: { context?: { __typename?: string; markets?: { nodes?: { handle?: string }[] } } } } | null;
+      const node = data.codeDiscountNodeByCode as { codeDiscount?: { __typename?: string; context?: { __typename?: string; markets?: { nodes?: { handle?: string }[] } } } } | null;
       const ctx = node?.codeDiscount?.context;
+      if (!node?.codeDiscount) { console.warn(`event markets: no discount found for code ${code}; markets left out`); continue; }
       switch (ctx?.__typename) {
         case 'DiscountBuyerSelectionAll':
         case 'DiscountCustomers':
@@ -253,11 +254,15 @@ export async function fetchDiscountMarkets(admin: AdminGraphql, codes: string[])
         case 'DiscountMarkets': {
           const handles = (ctx.markets?.nodes ?? []).map((m) => m.handle).filter((h): h is string => typeof h === 'string' && h.length > 0);
           if (handles.length) out[code] = handles;
+          else console.warn(`event markets: ${code} is limited to markets but none were readable; markets left out`);
           break;
         }
-        default: // unknown context or no discount: leave it out
+        default:
+          console.warn(`event markets: ${code} has context ${ctx?.__typename ?? 'none'} (${node.codeDiscount.__typename ?? 'unknown type'}); markets left out`);
       }
-    } catch { /* leave this code's markets out */ }
+    } catch (e) {
+      console.warn(`event markets: reading the context of ${code} failed: ${(e as Error).message}; markets left out`);
+    }
   }
   return out;
 }
