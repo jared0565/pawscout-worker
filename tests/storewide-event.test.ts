@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import {
-  validateEventRequest, findOverlappingPromo, buildEventCampaign, publicEventPayload, eventDayLabel
+  validateEventRequest, findOverlappingPromo, buildEventCampaign, publicEventPayload, eventDayLabel,
+  withMarkets, fetchDiscountMarkets
 } from '../src/storewide-event';
 import type { PromoWindow } from '../src/affiliate-discounts';
 import { templateByKey } from '../src/event-catalogue';
@@ -74,7 +75,7 @@ describe('buildEventCampaign', () => {
 describe('publicEventPayload', () => {
   it('advertises the running code event with a plain end label', () => {
     const p = publicEventPayload([promo({})], NOW);
-    expect(p).toEqual({ active: true, name: 'WELCOME10', code: 'WELCOME10', pctOff: 10, endsAt: '2026-07-19T23:59:59Z', endsLabel: '19 July' });
+    expect(p).toEqual({ active: true, name: 'WELCOME10', code: 'WELCOME10', pctOff: 10, endsAt: '2026-07-19T23:59:59Z', endsLabel: '19 July', generatedAt: '2026-07-06T12:00:00.000Z' });
   });
   it('goes inactive when the event has ended - the modal tears itself down', () => {
     expect(publicEventPayload([promo({})], Date.parse('2026-07-20T00:00:01Z')).active).toBe(false);
@@ -142,5 +143,56 @@ describe('publicEventPayload: name and next event', () => {
 describe('eventDayLabel', () => {
   it('renders weekday day month in UTC', () => {
     expect(eventDayLabel('2026-07-19T23:59:59Z')).toBe('Sunday 19 July');
+  });
+});
+
+// Event feed fields asked for by the theme (PRD T37), owner 2026-12-03: generatedAt
+// and markets only.
+describe('event feed: generatedAt and markets', () => {
+  const tpl = (k: string) => templateByKey(k)!;
+
+  it('every payload says when it was computed (it is cached, so this is the compute time)', () => {
+    expect(publicEventPayload([promo({})], NOW).generatedAt).toBe('2026-07-06T12:00:00.000Z');
+    expect(publicEventPayload([], NOW).generatedAt).toBe('2026-07-06T12:00:00.000Z');
+  });
+
+  it('withMarkets puts the markets of each code on the live event and on the next event', () => {
+    const now = Date.parse('2026-08-29T12:00:00Z');
+    const p = publicEventPayload(
+      [promo({ title: 'SUMMERSALE', code: 'SUMMERSALE', percentage: 15, startsAt: '2026-08-28T00:00:00Z', endsAt: '2026-08-31T23:59:59Z' })],
+      now, [tpl('summer-bank-holiday'), tpl('black-friday')]
+    );
+    const out = withMarkets(p, { SUMMERSALE: 'all', [tpl('black-friday').code]: ['uk', 'eu'] });
+    expect(out.markets).toBe('all');
+    expect(out.next?.markets).toEqual(['uk', 'eu']);
+  });
+
+  it('withMarkets leaves markets out when they are unknown (never guesses "all")', () => {
+    const p = publicEventPayload([promo({})], NOW, [tpl('boxing-day-sale')]);
+    const out = withMarkets(p, {});
+    expect('markets' in out).toBe(false);
+    expect(out.next && 'markets' in out.next).toBe(false);
+  });
+
+  it('fetchDiscountMarkets reads the Shopify discount context: all buyers, customers and segments have no market limit', async () => {
+    const contexts: Record<string, unknown> = {
+      ALLCODE: { __typename: 'DiscountBuyerSelectionAll' },
+      MKTCODE: { __typename: 'DiscountMarkets', markets: { nodes: [{ handle: 'uk' }, { handle: 'eu' }] } },
+      CUSTCODE: { __typename: 'DiscountCustomers' },
+      SEGCODE: { __typename: 'DiscountCustomerSegments' },
+      ODDCODE: { __typename: 'DiscountContextUnknown' },
+    };
+    const admin = (async (_q: string, vars?: Record<string, unknown>) => {
+      const code = String(vars?.code);
+      if (code === 'GONE') return { codeDiscountNodeByCode: null };
+      return { codeDiscountNodeByCode: { codeDiscount: { __typename: 'DiscountCodeBasic', context: contexts[code] } } };
+    }) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
+    const m = await fetchDiscountMarkets(admin, ['ALLCODE', 'MKTCODE', 'CUSTCODE', 'SEGCODE', 'ODDCODE', 'GONE']);
+    expect(m).toEqual({ ALLCODE: 'all', MKTCODE: ['uk', 'eu'], CUSTCODE: 'all', SEGCODE: 'all' });
+  });
+
+  it('fetchDiscountMarkets never throws: a failed read just leaves markets out', async () => {
+    const admin = (async () => { throw new Error('Access denied for markets field'); }) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
+    await expect(fetchDiscountMarkets(admin, ['ANY'])).resolves.toEqual({});
   });
 });

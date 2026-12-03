@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
-import { ensureRecurringDiscount, rotateRecurringEvents, alertRotationErrors, CAMPAIGN_ARM_DAYS } from '../src/recurring-events';
+import { ensureRecurringDiscount, rotateRecurringEvents, alertRotationErrors, buildPublicEventFeed, CAMPAIGN_ARM_DAYS } from '../src/recurring-events';
 import { templateByKey } from '../src/event-catalogue';
 import type { AdminGraphql } from '../src/shopify-admin';
 
@@ -188,5 +188,34 @@ describe('alertRotationErrors', () => {
     let calls = 0;
     expect(await alertRotationErrors(store, [], async () => { calls++; })).toBe(false);
     expect(calls).toBe(0);
+  });
+});
+
+// Theme PRD T37 (owner 2026-12-03): the feed says where each event's discount works.
+describe('buildPublicEventFeed markets', () => {
+  const NOW = Date.parse('2026-12-03T12:00:00Z');
+  const marketsAdmin = (byCode: Record<string, unknown>): AdminGraphql => async (_q, vars) => {
+    const code = String(vars?.code ?? '');
+    return { codeDiscountNodeByCode: byCode[code] ? { codeDiscount: { __typename: 'DiscountCodeBasic', context: byCode[code] } } : null };
+  };
+
+  it('with admin, the next event carries the markets of its scheduled discount', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.setRecurringEvent('boxing-day-sale', true, null);
+    const feed = await buildPublicEventFeed(store, [], NOW, marketsAdmin({ BOXINGSALE: { __typename: 'DiscountMarkets', markets: { nodes: [{ handle: 'uk' }] } } }));
+    expect(feed.next?.key).toBe('boxing-day-sale');
+    expect(feed.next?.markets).toEqual(['uk']);
+    expect(feed.generatedAt).toBe('2026-12-03T12:00:00.000Z');
+  });
+
+  it('without admin (or with an unreadable context) markets are left out, never guessed', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.setRecurringEvent('boxing-day-sale', true, null);
+    const plain = await buildPublicEventFeed(store, [], NOW);
+    expect(plain.next && 'markets' in plain.next).toBe(false);
+    const failing: AdminGraphql = async () => { throw new Error('Access denied'); };
+    const soft = await buildPublicEventFeed(store, [], NOW, failing);
+    expect(soft.next?.key).toBe('boxing-day-sale');
+    expect(soft.next && 'markets' in soft.next).toBe(false);
   });
 });
