@@ -6,8 +6,8 @@ import {
   DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, DEFAULT_INBOX,
   DEFAULT_SELF_SERVE, type TenantConfig, type Env
 } from '../src/types';
-import { signTimestamp, MIN_SUBMIT_MS, APPLY_FIELD_LIMITS, TIMESTAMP_MAX_AGE_MS } from '../src/affiliate/gates';
-import { handleAffiliateApply, renderApplyForm, renderTermsPage, mxExists, verifyTurnstile, applyFieldError, GENERIC_APPLY_MESSAGE, RESEND_COOLDOWN_MS, type ApplyFields } from '../src/affiliate/apply';
+import { signTimestamp, MIN_SUBMIT_MS, APPLY_FIELD_LIMITS, TIMESTAMP_MAX_AGE_MS, normalizeChannelUrl, channelHostAllowed, channelKey } from '../src/affiliate/gates';
+import { handleAffiliateApply, renderApplyForm, renderTermsPage, mxExists, verifyTurnstile, applyFieldError, CHANNEL_FORMAT_ERROR, GENERIC_APPLY_MESSAGE, RESEND_COOLDOWN_MS, type ApplyFields } from '../src/affiliate/apply';
 import { app } from '../src/index';
 import { signAppProxy } from '../src/proxy/verify';
 import { hmacHex } from '../src/retention';
@@ -1363,5 +1363,55 @@ describe('renderApplyForm: the theme agent audit of 2026-11-20', () => {
     const script = scriptOf(await page());
     expect(script).toContain(String(TIMESTAMP_MAX_AGE_MS - 10 * 60 * 1000));
     expect(script).toMatch(/reload this page/i);
+  });
+});
+
+// Theme session report 2026-12-03: "@someone" passed the page's own check and
+// was only refused by the server, after the visitor had spent a human check.
+describe('affiliate apply page: the channel link is checked before the human check', () => {
+  const page = () => renderApplyForm(ENABLED_CFG, baseEnv(), NOW);
+  const scriptOf = (html: string): string => [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+  const tagOf = (html: string, id: string): string => html.match(new RegExp('<input[^>]*id="' + id + '"[^>]*>'))?.[0] ?? '';
+  /** The page's own link test, lifted out of the emitted script and run. */
+  const clientCheck = async (): Promise<(raw: string) => boolean> => {
+    const src = scriptOf(await page()).match(/function channelShapeOk\(raw\) \{[\s\S]*?\n {2}\}/)?.[0];
+    expect(src, 'channelShapeOk in the page script').toBeTruthy();
+    return new Function(src + '\nreturn channelShapeOk;')() as (raw: string) => boolean;
+  };
+  const serverAccepts = (raw: string): boolean => {
+    const input = normalizeChannelUrl(raw);
+    return channelHostAllowed(input).ok && channelKey(input) !== null;
+  };
+  const REFUSED = ['@someone', 'someone', 'my blog', 'https://@name', 'javascript:alert(1)', 'ftp://mypetblog.com/a', 'http://localhost/x', 'user@mypetblog.com'];
+  const ACCEPTED = ['instagram.com/someone', 'https://www.youtube.com/@someone', 'mypetblog.com', '//mypetblog.com/x', 'http://blog.example.co.uk:8080/x', '  tiktok.com/@pawsome  '];
+
+  it('refuses a handle, a bare word or a non-link in the browser, as the server does', async () => {
+    const ok = await clientCheck();
+    for (const raw of REFUSED) {
+      expect(serverAccepts(raw), 'server refuses ' + raw).toBe(false);
+      expect(ok(raw), 'page refuses ' + raw).toBe(false);
+    }
+  });
+
+  it('never refuses a link the server accepts', async () => {
+    const ok = await clientCheck();
+    for (const raw of ACCEPTED) {
+      expect(serverAccepts(raw), 'server accepts ' + raw).toBe(true);
+      expect(ok(raw), 'page accepts ' + raw).toBe(true);
+    }
+  });
+
+  it('shows the server\'s own channel message under the field, before the human check', async () => {
+    const html = await page();
+    expect(tagOf(html, 'apaff-channel')).toContain('data-error-format="' + CHANNEL_FORMAT_ERROR + '"');
+    const script = scriptOf(html);
+    const check = script.slice(script.indexOf('function checkFields'), script.indexOf('function humanToken'));
+    expect(check).toContain('channelShapeOk(el.value)');
+  });
+
+  it('the server answers a handle with that same message', async () => {
+    const fields = await validFields({ channel_url: '@someone' });
+    const r = await handleAffiliateApply({ store: store(), cfg: ENABLED_CFG, env: baseEnv(), fields, ip: '1.1.1.1', nowMs: NOW, fetchImpl: fakeFetch() });
+    expect(r.body).toMatchObject({ ok: false, field: 'channel_url', error: CHANNEL_FORMAT_ERROR });
   });
 });

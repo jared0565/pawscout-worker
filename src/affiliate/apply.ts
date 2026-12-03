@@ -122,6 +122,9 @@ const fieldError = (field: ApplyFieldKey, error: string): ApplyResult => ({ stat
 const EMAIL_FORMAT_ERROR = 'Please enter a valid email address.';
 /** A link creators can type as it is (normalizeChannelUrl adds the https://). */
 const CHANNEL_EXAMPLE = 'instagram.com/yourname';
+/** One wording for a channel that is not a link (a handle, a bare word), from
+ *  the server and from the page's own check before submit. */
+export const CHANNEL_FORMAT_ERROR = `Please enter your channel URL, for example ${CHANNEL_EXAMPLE}.`;
 
 // --- Small crypto/network helpers -------------------------------------------
 
@@ -330,7 +333,7 @@ export async function handleAffiliateApply(deps: ApplyDeps): Promise<ApplyResult
     return fieldError('channel_url', `Please enter the link to your own channel or profile, for example ${CHANNEL_EXAMPLE}.`);
   }
   const channel = channelKey(channelInput);
-  if (!ch.ok || !ch.host || !channel) return fieldError('channel_url', `Please enter your channel URL, for example ${CHANNEL_EXAMPLE}.`);
+  if (!ch.ok || !ch.host || !channel) return fieldError('channel_url', CHANNEL_FORMAT_ERROR);
   // Stored parsed (lower-case host, punycode, escapes resolved by the URL
   // parser), so a later lookup's host prefilter always finds it.
   const channelUrlRaw = new URL(channelInput).href;
@@ -523,7 +526,7 @@ ${applyDoneMessageHtml()}
 <form method="post" id="applyForm" class="apaff-form">
   <div class="apaff-field"><label for="apaff-name">Your name</label><input id="apaff-name" type="text" name="name" maxlength="${L.name.max}" required autocomplete="name" ${errorOf('name')}>${slot('apaff-name')}</div>
   <div class="apaff-field"><label for="apaff-email">Email address</label><input id="apaff-email" type="email" name="email" maxlength="${L.email.max}" required autocomplete="email" spellcheck="false" autocapitalize="off" ${errorOf('email')} data-error-format="${escHtml(EMAIL_FORMAT_ERROR)}">${slot('apaff-email')}</div>
-  <div class="apaff-field"><label for="apaff-channel">Channel URL (blog, YouTube, Instagram, etc.)</label><p class="apaff-hint" id="apaff-channel-hint">For example ${CHANNEL_EXAMPLE}, your YouTube channel or your blog's address.</p><input id="apaff-channel" type="text" inputmode="url" name="channel_url" maxlength="${L.channel_url.max}" required autocomplete="url" spellcheck="false" autocapitalize="off" aria-describedby="apaff-channel-hint" ${errorOf('channel_url')}>${slot('apaff-channel')}</div>
+  <div class="apaff-field"><label for="apaff-channel">Channel URL (blog, YouTube, Instagram, etc.)</label><p class="apaff-hint" id="apaff-channel-hint">For example ${CHANNEL_EXAMPLE}, your YouTube channel or your blog's address.</p><input id="apaff-channel" type="text" inputmode="url" name="channel_url" maxlength="${L.channel_url.max}" required autocomplete="url" spellcheck="false" autocapitalize="off" aria-describedby="apaff-channel-hint" ${errorOf('channel_url')} data-error-format="${escHtml(CHANNEL_FORMAT_ERROR)}">${slot('apaff-channel')}</div>
   <div class="apaff-field"><label for="apaff-audience">Tell us about your audience</label><p class="apaff-hint" id="apaff-audience-hint">At least ${L.audience.min} characters.</p><textarea id="apaff-audience" name="audience" minlength="${L.audience.min}" maxlength="${L.audience.max}" required aria-describedby="apaff-audience-hint" ${errorOf('audience')}></textarea>${slot('apaff-audience')}</div>
   <div class="apaff-field"><label for="apaff-plan">How would you promote Active Paw?</label><p class="apaff-hint" id="apaff-plan-hint">At least ${L.plan.min} characters.</p><textarea id="apaff-plan" name="plan" minlength="${L.plan.min}" maxlength="${L.plan.max}" required aria-describedby="apaff-plan-hint" ${errorOf('plan')}></textarea>${slot('apaff-plan')}</div>
   <div class="apaff-field"><label class="apaff-agree"><input type="checkbox" id="apaff-terms" name="terms" required ${errorOf('terms')}> <span>I agree to the <a href="/apps/pawscout/affiliate/terms" target="_blank" rel="noopener">Active Paw Partner Program terms<span class="apaff-sr-only"> (opens in a new tab)</span></a>.</span></label>${slot('apaff-terms')}</div>
@@ -623,6 +626,23 @@ ${applyDoneMessageHtml()}
     first.focus();
     return true;
   }
+  // The server's channel shape (normalizeChannelUrl, then channelHostAllowed's
+  // link, login and dotted-host tests), so a handle such as "@name" is refused
+  // here, not after a human check. Never stricter than the server: the coupon,
+  // own-domain and platform-account tests stay server-side. (Backslashes are
+  // doubled: this script is a TypeScript template literal.)
+  function channelShapeOk(raw) {
+    var s = String(raw || '').trim();
+    if (/^[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?::\\d+)?(?:[/?#]\\S*)?$/i.test(s)) { s = 'https://' + s; }
+    else if (s.indexOf('//') === 0) { s = 'https:' + s; }
+    var u;
+    try { u = new URL(s); } catch (e) { return false; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') { return false; }
+    var host = u.hostname.toLowerCase().replace(/\\.+$/, '');
+    var authority = s.replace(/^[a-z][a-z0-9+.-]*:\\/\\//i, '').split(/[/?#]/)[0] || '';
+    if (u.username || u.password || authority.indexOf('@') > -1) { return false; }
+    return host.indexOf('.') > -1;
+  }
   // The server's rules (validateFields, then the address's shape), checked
   // before anything is sent, so a missing answer never spends a human check.
   function checkFields() {
@@ -639,6 +659,7 @@ ${applyDoneMessageHtml()}
         var max = Number(el.getAttribute('maxlength') || 100000);
         if (n < min || n > max) { bad = el.getAttribute('data-error'); }
         else if (el.type === 'email' && el.validity && el.validity.typeMismatch) { bad = el.getAttribute('data-error-format'); }
+        else if (key === 'channel_url' && !channelShapeOk(el.value)) { bad = el.getAttribute('data-error-format'); }
       }
       if (bad) { errors.push({ key: key, message: bad }); }
     });
