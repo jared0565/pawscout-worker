@@ -202,9 +202,9 @@ describe('buildPublicEventFeed markets', () => {
   it('with admin, the next event carries the markets of its scheduled discount', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await store.setRecurringEvent('boxing-day-sale', true, null);
-    const feed = await buildPublicEventFeed(store, [], NOW, marketsAdmin({ BOXINGSALE: { __typename: 'DiscountMarkets', markets: { nodes: [{ handle: 'uk' }] } } }));
+    const feed = await buildPublicEventFeed(store, [], NOW, marketsAdmin({ BOXINGSALE: { __typename: 'DiscountBuyerSelectionAll' } }));
     expect(feed.next?.key).toBe('boxing-day-sale');
-    expect(feed.next?.markets).toEqual(['uk']);
+    expect(feed.next?.markets).toBe('all');
     expect(feed.generatedAt).toBe('2026-12-03T12:00:00.000Z');
   });
 
