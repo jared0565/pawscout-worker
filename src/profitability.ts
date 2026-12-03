@@ -9,7 +9,7 @@
 // unless cfg.profit.enabled. Specs: 2026-07-09-profitability-agent-active.md
 // (active) supersedes 2026-07-09-profitability-engine-design.md (observe-first).
 
-import { retailPriceGbp, landedCostGbp, costPlusPriceGbp } from './pricing';
+import { retailPriceGbp, landedCostGbp, costPlusPriceGbp, round99 } from './pricing';
 import { LlmClient } from './llm';
 import { resolveChain } from './llm-resolve';
 import type { TenantStore } from './tenant-store';
@@ -328,6 +328,29 @@ export function undercutTarget(competitorGbp: number, undercutPct: number): numb
 const REPRICE_DEADBAND_GBP = 0.5; // ignore churny sub-50p moves on the from-price
 
 /**
+ * For each size netting under the floor, the lowest .99 price that nets at least
+ * the floor (net is linear in price: price x keptPerPound - cost). Sizes already
+ * at or above the floor keep their price, so nothing is lowered; every size is
+ * listed so the caller's from-price and net stay true. `raisedFrom` is the
+ * lowest RAISED price. Null when no price can reach the floor, because costs
+ * take every pound of price.
+ */
+function floorPriceUpdates(sellable: LiveVariant[], p: ProfitConfig): { updates: { variantId: string; toGbp: number }[]; raisedFrom: number } | null {
+  const floor = p.minNetAfterAdsGbp;
+  const keptPerPound = liveNetGbp(1, 0, p);
+  if (!(keptPerPound > 0)) return null;
+  const raised: number[] = [];
+  const updates = sellable.map((v) => {
+    if (liveNetGbp(v.priceGbp, v.costGbp, p) >= floor) return { variantId: v.variantId, toGbp: v.priceGbp };
+    let to = round99((floor + v.costGbp) / keptPerPound);
+    while (liveNetGbp(to, v.costGbp, p) < floor) to = Math.round((to + 1) * 100) / 100; // floating-point guard
+    raised.push(to);
+    return { variantId: v.variantId, toGbp: to };
+  });
+  return raised.length ? { updates, raisedFrom: Math.min(...raised) } : null;
+}
+
+/**
  * The owner's governing rule as a pure function (2026-07-09): every kept product
  * must net >= the floor (GBP2), with NO upper cap; price it as HIGH as possible
  * while staying strictly below the competitor's DELIVERED price (item + shipping)
@@ -426,6 +449,17 @@ export function decideProfitAction(input: {
     // the current price clears the floor; the price is left as it is.
     if (worstNow >= floor) {
       return { kind: 'flag', reason: `nets ~GBP ${worstNow.toFixed(2)}/unit at its current price, but our standard markup on real cost would net under the GBP ${floor} target (no market data) - your call` };
+    }
+    // Selling at a LOSS and our markup cannot fix it. Owner 2026-12-03: raise every
+    // size still under the floor to the LOWEST .99 price that nets the floor (sizes
+    // that already clear it keep their price). A thin product that still makes
+    // money stays the owner's call (flag below). The next pass lands on the
+    // "at its current price" flag above, so the raised price is not moved again.
+    if (worstNow < 0) {
+      const raise = floorPriceUpdates(sellable, p);
+      if (raise) {
+        return { kind: 'reprice', updates: raise.updates, reason: `raise to GBP ${raise.raisedFrom.toFixed(2)}, the lowest price that nets GBP ${floor}/unit: it sold at a loss (net ~GBP ${worstNow.toFixed(2)}/unit), there is no market data and our standard markup can't clear the floor` };
+      }
     }
     return { kind: 'flag', reason: `below the GBP ${floor} net target and even our standard markup can't clear it - your call` };
   }

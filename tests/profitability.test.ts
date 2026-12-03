@@ -152,10 +152,68 @@ describe('decideProfitAction (owner rule: net >= GBP2, price just under the comp
   });
 
   it('FLAGS a thin no-competitor item when even our cost-plus price cannot clear the floor', () => {
-    // gross-positive (not below cost) but structurally thin: our standard markup still
-    // nets under the floor. No auto-drop on no market data - a human decides.
-    const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 14, costGbp: 10, rulePriceGbp: 15 }], competitor: null, profit: DEFAULT_PROFIT });
+    // Still MAKES money (net ~1.85 at 32 on a cost of 10) but under the floor, and
+    // our standard markup nets under it too. The owner's 2026-12-02 rule: flag it,
+    // a human decides. (A LOSS is raised instead: see the next tests.)
+    const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 32, costGbp: 10, rulePriceGbp: 15 }], competitor: null, profit: DEFAULT_PROFIT });
+    expect(liveNetGbp(32, 10, DEFAULT_PROFIT)).toBeGreaterThan(0);
     expect(a.kind).toBe('flag');
+  });
+
+  describe('no market price and selling at a LOSS (owner 2026-12-03: raise to the lowest price that earns the floor)', () => {
+    // The live case: GBP 10.99 netting about -0.80, and our standard markup cannot
+    // reach the floor either, so it used to be flagged and kept losing money.
+    const cost = 4.87;
+    const lossy = { variantId: 'v', priceGbp: 10.99, costGbp: cost, rulePriceGbp: 9.99 };
+
+    it('RAISES to the lowest .99 price that nets at least the floor', () => {
+      expect(liveNetGbp(10.99, cost, DEFAULT_PROFIT)).toBeLessThan(0);
+      const a = decideProfitAction({ variants: [lossy], competitor: null, profit: DEFAULT_PROFIT });
+      expect(a.kind).toBe('reprice');
+      if (a.kind !== 'reprice') return;
+      const to = a.updates[0].toGbp;
+      expect(Math.round(to * 100) % 100).toBe(99);
+      expect(liveNetGbp(to, cost, DEFAULT_PROFIT)).toBeGreaterThanOrEqual(DEFAULT_PROFIT.minNetAfterAdsGbp);
+      expect(liveNetGbp(to - 1, cost, DEFAULT_PROFIT)).toBeLessThan(DEFAULT_PROFIT.minNetAfterAdsGbp); // the LOWEST such price
+      expect(a.reason).toContain('raise');
+      expect(a.reason).toContain('loss');
+    });
+
+    it('does not move again on the next pass (the raised price is left as it is)', () => {
+      const first = decideProfitAction({ variants: [lossy], competitor: null, profit: DEFAULT_PROFIT });
+      if (first.kind !== 'reprice') throw new Error('expected a reprice first');
+      const again = decideProfitAction({ variants: [{ ...lossy, priceGbp: first.updates[0].toGbp }], competitor: null, profit: DEFAULT_PROFIT });
+      expect(again.kind).toBe('flag');
+      expect(again.reason).toContain('at its current price');
+    });
+
+    it('never lowers a size that already clears the floor', () => {
+      const healthy = { variantId: 'big', priceGbp: 60, costGbp: 9, rulePriceGbp: 18.99 };
+      const a = decideProfitAction({ variants: [lossy, healthy], competitor: null, profit: DEFAULT_PROFIT });
+      expect(a.kind).toBe('reprice');
+      if (a.kind !== 'reprice') return;
+      expect(a.updates.find((u) => u.variantId === 'big')!.toGbp).toBe(60);
+      const raisedTo = a.updates.find((u) => u.variantId === 'v')!.toGbp;
+      expect(raisedTo).toBeGreaterThan(10.99);
+      expect(a.reason).toContain(`GBP ${raisedTo.toFixed(2)}`); // names the RAISED size's price
+    });
+
+    it('reports the true from-price when a healthy size is the cheapest', () => {
+      // A cheap size that already clears the floor must stay listed, so the
+      // from-price the agent records is still the cheapest size, not the raised one.
+      const cheapHealthy = { variantId: 'small', priceGbp: 12.99, costGbp: 1, rulePriceGbp: 9.99 };
+      const a = decideProfitAction({ variants: [lossy, cheapHealthy], competitor: null, profit: DEFAULT_PROFIT });
+      expect(a.kind).toBe('reprice');
+      if (a.kind !== 'reprice') return;
+      expect(Math.min(...a.updates.map((u) => u.toGbp))).toBe(12.99);
+    });
+
+    it('still FLAGS when no price can clear the floor (costs eat every pound)', () => {
+      const P: ProfitConfig = { ...DEFAULT_PROFIT, adShareOfRevenue: 0.9 };
+      expect(liveNetGbp(1000, 0, P)).toBeLessThanOrEqual(0);
+      const a = decideProfitAction({ variants: [{ variantId: 'v', priceGbp: 14, costGbp: 10, rulePriceGbp: 15 }], competitor: null, profit: P });
+      expect(a.kind).toBe('flag');
+    });
   });
 
   it('AUTO-RAISES toward just under the competitor when there is headroom', () => {
