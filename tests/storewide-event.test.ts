@@ -162,9 +162,9 @@ describe('event feed: generatedAt and markets', () => {
       [promo({ title: 'SUMMERSALE', code: 'SUMMERSALE', percentage: 15, startsAt: '2026-08-28T00:00:00Z', endsAt: '2026-08-31T23:59:59Z' })],
       now, [tpl('summer-bank-holiday'), tpl('black-friday')]
     );
-    const out = withMarkets(p, { SUMMERSALE: 'all', [tpl('black-friday').code]: ['uk', 'eu'] });
+    const out = withMarkets(p, { SUMMERSALE: 'all', [tpl('black-friday').code]: 'all' });
     expect(out.markets).toBe('all');
-    expect(out.next?.markets).toEqual(['uk', 'eu']);
+    expect(out.next?.markets).toBe('all');
   });
 
   it('withMarkets leaves markets out when they are unknown (never guesses "all")', () => {
@@ -177,7 +177,7 @@ describe('event feed: generatedAt and markets', () => {
   it('fetchDiscountMarkets reads the Shopify discount context: all buyers, customers and segments have no market limit', async () => {
     const contexts: Record<string, unknown> = {
       ALLCODE: { __typename: 'DiscountBuyerSelectionAll' },
-      MKTCODE: { __typename: 'DiscountMarkets', markets: { nodes: [{ handle: 'uk' }, { handle: 'eu' }] } },
+      MKTCODE: { __typename: 'DiscountMarkets' }, // a later API version: limited to markets, which this version cannot list
       CUSTCODE: { __typename: 'DiscountCustomers' },
       SEGCODE: { __typename: 'DiscountCustomerSegments' },
       ODDCODE: { __typename: 'DiscountContextUnknown' },
@@ -188,7 +188,19 @@ describe('event feed: generatedAt and markets', () => {
       return { codeDiscountNodeByCode: { codeDiscount: { __typename: 'DiscountCodeBasic', context: contexts[code] } } };
     }) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
     const m = await fetchDiscountMarkets(admin, ['ALLCODE', 'MKTCODE', 'CUSTCODE', 'SEGCODE', 'ODDCODE', 'GONE']);
-    expect(m).toEqual({ ALLCODE: 'all', MKTCODE: ['uk', 'eu'], CUSTCODE: 'all', SEGCODE: 'all' });
+    expect(m).toEqual({ ALLCODE: 'all', CUSTCODE: 'all', SEGCODE: 'all' });
+  });
+
+  it('asks only for the context type name, so the query is valid on API 2026-04 (no DiscountMarkets type there)', async () => {
+    // Production 2026-12-03 18:10Z: "No such type DiscountMarkets, so it can't be a
+    // fragment condition". A fragment on a type the pinned version lacks fails the
+    // whole query, so the query must name no context member type at all.
+    const seen: string[] = [];
+    const admin = (async (q: string) => { seen.push(q); return { codeDiscountNodeByCode: null }; }) as unknown as Parameters<typeof fetchDiscountMarkets>[0];
+    await fetchDiscountMarkets(admin, ['ANY']);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain('context');
+    expect(seen[0]).not.toMatch(/on Discount(Markets|BuyerSelectionAll|Customers|CustomerSegments|ContextUnknown)\b/);
   });
 
   it('fetchDiscountMarkets never throws: a failed read just leaves markets out', async () => {

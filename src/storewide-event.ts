@@ -136,7 +136,10 @@ export interface NextEventTease {
 /** Where a discount can be used, read from its Shopify context: 'all' when the
  * discount has no market limit (all buyers, or limited to customers or segments,
  * which is not a market limit), else the market handles it is limited to (the
- * theme compares them with localization.market.handle). Left out when unknown. */
+ * theme compares them with localization.market.handle). Left out when unknown.
+ * The pinned Admin API (2026-04) has no DiscountMarkets type, so today a
+ * market-limited discount reads as unknown and gets no key; the handle list
+ * needs a newer API version. */
 export type PublicEventMarkets = 'all' | string[];
 
 export interface PublicEventPayload {
@@ -223,16 +226,15 @@ const DISCOUNT_CONTEXT_QUERY = `query pawscoutDiscountContext($code: String!) {
   codeDiscountNodeByCode(code: $code) {
     codeDiscount {
       __typename
-      ... on DiscountCodeBasic { context { ...ctx } }
-      ... on DiscountCodeBxgy { context { ...ctx } }
-      ... on DiscountCodeFreeShipping { context { ...ctx } }
+      ... on DiscountCodeBasic { context { __typename } }
+      ... on DiscountCodeBxgy { context { __typename } }
+      ... on DiscountCodeFreeShipping { context { __typename } }
     }
   }
-}
-fragment ctx on DiscountContext {
-  __typename
-  ... on DiscountMarkets { markets(first: 50) { nodes { handle } } }
 }`;
+// Only the context's type NAME, never a fragment on a context member type: a
+// fragment on a type the pinned API version lacks fails the whole query
+// (production 2026-12-03: "No such type DiscountMarkets").
 
 /** Markets for each code, read from the Shopify discount context. Kept apart
  * from the promo probe so a failure here (a missing scope, an unknown code)
@@ -242,7 +244,7 @@ export async function fetchDiscountMarkets(admin: AdminGraphql, codes: string[])
   for (const code of [...new Set(codes)]) {
     try {
       const data = await admin(DISCOUNT_CONTEXT_QUERY, { code });
-      const node = data.codeDiscountNodeByCode as { codeDiscount?: { __typename?: string; context?: { __typename?: string; markets?: { nodes?: { handle?: string }[] } } } } | null;
+      const node = data.codeDiscountNodeByCode as { codeDiscount?: { __typename?: string; context?: { __typename?: string } } } | null;
       const ctx = node?.codeDiscount?.context;
       if (!node?.codeDiscount) { console.warn(`event markets: no discount found for code ${code}; markets left out`); continue; }
       switch (ctx?.__typename) {
@@ -251,13 +253,7 @@ export async function fetchDiscountMarkets(admin: AdminGraphql, codes: string[])
         case 'DiscountCustomerSegments':
           out[code] = 'all';
           break;
-        case 'DiscountMarkets': {
-          const handles = (ctx.markets?.nodes ?? []).map((m) => m.handle).filter((h): h is string => typeof h === 'string' && h.length > 0);
-          if (handles.length) out[code] = handles;
-          else console.warn(`event markets: ${code} is limited to markets but none were readable; markets left out`);
-          break;
-        }
-        default:
+        default: // a market limit (its handles need a newer API version) or an unknown context
           console.warn(`event markets: ${code} has context ${ctx?.__typename ?? 'none'} (${node.codeDiscount.__typename ?? 'unknown type'}); markets left out`);
       }
     } catch (e) {
