@@ -1,6 +1,6 @@
 import type { AdminGraphql } from './shopify-admin';
 import { type PromoWindow } from './affiliate-discounts';
-import { templateByCode, renderHeadline, type EventTemplate } from './event-catalogue';
+import { templateByCode, templateByKey, renderHeadline, type EventTemplate } from './event-catalogue';
 
 // Storewide events (2026-07-06, owner request after the WELCOME10 date drift):
 // create and end storewide percentage events from the console, with the
@@ -129,7 +129,15 @@ export interface NextEventTease {
   endsAt: string;
   startsLabel: string; // 'Friday 28 August'
   endsLabel: string;   // 'Monday 31 August'
+  /** Where this event's discount works (see PublicEventMarkets). */
+  markets?: PublicEventMarkets;
 }
+
+/** Where a discount can be used, read from its Shopify context: 'all' when the
+ * discount has no market limit (all buyers, or limited to customers or segments,
+ * which is not a market limit), else the market handles it is limited to (the
+ * theme compares them with localization.market.handle). Left out when unknown. */
+export type PublicEventMarkets = 'all' | string[];
 
 export interface PublicEventPayload {
   active: boolean;
@@ -148,6 +156,11 @@ export interface PublicEventPayload {
   chips?: string[];
   /** Earliest ENABLED catalogue window that has not started yet, if any. */
   next?: NextEventTease;
+  /** When this answer was computed (ISO). The feed is cached, so this is the
+   * compute time, not the request time (theme PRD T37, owner 2026-12-03). */
+  generatedAt?: string;
+  /** Where the running event's discount works (theme PRD T37). */
+  markets?: PublicEventMarkets;
 }
 
 /** The earliest window among `upcoming` whose start is still ahead of `nowMs`.
@@ -179,7 +192,8 @@ export function publicEventPayload(promos: PromoWindow[], nowMs = Date.now(), up
     p.source === 'code' && p.code && p.status === 'ACTIVE'
     && (!p.startsAt || Date.parse(p.startsAt) <= nowMs)
     && (!p.endsAt || Date.parse(p.endsAt) > nowMs));
-  if (!live.length) return next ? { active: false, next } : { active: false };
+  const generatedAt = new Date(nowMs).toISOString();
+  if (!live.length) return next ? { active: false, next, generatedAt } : { active: false, generatedAt };
   const best = live.slice().sort((a, b) => (b.percentage ?? 0) - (a.percentage ?? 0))[0];
   const endsLabel = best.endsAt ? eventDayLabel(best.endsAt).replace(/^\w+ /, '') : null;
   const t = templateByCode(best.code!);
@@ -190,5 +204,60 @@ export function publicEventPayload(promos: PromoWindow[], nowMs = Date.now(), up
     base.chips = t.chips;
   }
   if (next) base.next = next;
+  base.generatedAt = generatedAt;
   return base;
+}
+
+/** The payload with each event's markets attached from `byCode` (the running
+ * event by its code, the next event by its catalogue code). An event whose
+ * code is not in `byCode` gets no markets key: unknown is never shown as 'all'. */
+export function withMarkets(payload: PublicEventPayload, byCode: Record<string, PublicEventMarkets>): PublicEventPayload {
+  const out: PublicEventPayload = { ...payload };
+  if (out.code && byCode[out.code] !== undefined) out.markets = byCode[out.code];
+  const nextCode = out.next ? templateByKey(out.next.key)?.code : undefined;
+  if (out.next && nextCode && byCode[nextCode] !== undefined) out.next = { ...out.next, markets: byCode[nextCode] };
+  return out;
+}
+
+const DISCOUNT_CONTEXT_QUERY = `query pawscoutDiscountContext($code: String!) {
+  codeDiscountNodeByCode(code: $code) {
+    codeDiscount {
+      __typename
+      ... on DiscountCodeBasic { context { ...ctx } }
+      ... on DiscountCodeBxgy { context { ...ctx } }
+      ... on DiscountCodeFreeShipping { context { ...ctx } }
+    }
+  }
+}
+fragment ctx on DiscountContext {
+  __typename
+  ... on DiscountMarkets { markets(first: 50) { nodes { handle } } }
+}`;
+
+/** Markets for each code, read from the Shopify discount context. Kept apart
+ * from the promo probe so a failure here (a missing scope, an unknown code)
+ * only leaves markets out and never takes the feed down. Never throws. */
+export async function fetchDiscountMarkets(admin: AdminGraphql, codes: string[]): Promise<Record<string, PublicEventMarkets>> {
+  const out: Record<string, PublicEventMarkets> = {};
+  for (const code of [...new Set(codes)]) {
+    try {
+      const data = await admin(DISCOUNT_CONTEXT_QUERY, { code });
+      const node = data.codeDiscountNodeByCode as { codeDiscount?: { context?: { __typename?: string; markets?: { nodes?: { handle?: string }[] } } } } | null;
+      const ctx = node?.codeDiscount?.context;
+      switch (ctx?.__typename) {
+        case 'DiscountBuyerSelectionAll':
+        case 'DiscountCustomers':
+        case 'DiscountCustomerSegments':
+          out[code] = 'all';
+          break;
+        case 'DiscountMarkets': {
+          const handles = (ctx.markets?.nodes ?? []).map((m) => m.handle).filter((h): h is string => typeof h === 'string' && h.length > 0);
+          if (handles.length) out[code] = handles;
+          break;
+        }
+        default: // unknown context or no discount: leave it out
+      }
+    } catch { /* leave this code's markets out */ }
+  }
+  return out;
 }

@@ -1,7 +1,7 @@
 import type { AdminGraphql } from './shopify-admin';
 import type { TenantStore } from './tenant-store';
 import { EVENT_TEMPLATES, templateByKey, type EventTemplate, type EventWindow } from './event-catalogue';
-import { buildEventCampaign, publicEventPayload, type PublicEventPayload } from './storewide-event';
+import { buildEventCampaign, publicEventPayload, withMarkets, fetchDiscountMarkets, type PublicEventPayload } from './storewide-event';
 import { fetchActiveOrderPromos, type PromoWindow } from './affiliate-discounts';
 
 // Recurring-event rotation (2026-07-06): enabled catalogue events keep
@@ -126,15 +126,22 @@ export async function enabledEventTemplates(store: TenantStore): Promise<EventTe
 
 /** The single builder of the public feed: the live promos plus the next enabled
  * calendar event. Every writer of 'public:event' goes through here so the
- * storefront and the inbox never see a feed missing the tease. */
-export async function buildPublicEventFeed(store: TenantStore, promos: PromoWindow[], nowMs = Date.now()): Promise<PublicEventPayload> {
-  return publicEventPayload(promos, nowMs, await enabledEventTemplates(store));
+ * storefront and the inbox never see a feed missing the tease. With `admin`,
+ * each event also carries the markets its discount works in (read from Shopify;
+ * a failed read only leaves markets out). */
+export async function buildPublicEventFeed(store: TenantStore, promos: PromoWindow[], nowMs = Date.now(), admin?: AdminGraphql): Promise<PublicEventPayload> {
+  const payload = publicEventPayload(promos, nowMs, await enabledEventTemplates(store));
+  if (!admin) return payload;
+  const nextCode = payload.next ? templateByKey(payload.next.key)?.code : undefined;
+  const codes = [payload.code, nextCode].filter((c): c is string => typeof c === 'string' && c.length > 0);
+  if (!codes.length) return payload;
+  return withMarkets(payload, await fetchDiscountMarkets(admin, codes));
 }
 
 /** Refresh the storefront feed from a fresh probe (post-change). */
 export async function refreshPublicEventFeed(store: TenantStore, admin: AdminGraphql): Promise<void> {
   const probe = await fetchActiveOrderPromos(admin);
-  if (probe.ok) await store.putSearchCache('public:event', JSON.stringify(await buildPublicEventFeed(store, probe.promos)), 10 / 1440);
+  if (probe.ok) await store.putSearchCache('public:event', JSON.stringify(await buildPublicEventFeed(store, probe.promos, Date.now(), admin)), 10 / 1440);
 }
 
 /**
