@@ -101,14 +101,17 @@ export async function groundCollection(
 }
 
 /** Render a fact pack as compact text for a prompt: the ONLY products the drafter
- *  may name or link, with their real paths and prices. */
+ *  may name or link, with their real paths. NO PRICES, on purpose: the profit
+ *  agent reprices on a 15-minute cron, so a price written into an article is
+ *  wrong within hours (2026-12-04: a guide quoted GBP 43.99 for a bed that was
+ *  39.99 six hours later). The product page the link opens shows the live one. */
 export function factPackToPrompt(pack: FactPack): string {
   const lines = pack.products
     .filter((p) => p.available)
-    .map((p) => `- ${p.title} (link: ${p.path}, price: GBP ${p.priceGbp.toFixed(2)})`);
+    .map((p) => `- ${p.title} (link: ${p.path})`);
   return [
     `Target collection: ${pack.collectionTitle} (link: ${pack.collectionPath}).`,
-    `Real products you MAY mention and link to (use the EXACT link paths, never invent a product or a link):`,
+    `Real products you MAY mention and link to (use the EXACT link paths, never invent a product or a link). This list is everything the article may recommend buying:`,
     ...lines
   ].join('\n');
 }

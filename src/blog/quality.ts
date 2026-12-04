@@ -49,6 +49,16 @@ export function quickAnswerText(bodyHtml: string): string {
   return m ? htmlToText(m[0]) : '';
 }
 
+/** A money amount in pounds: "£43.99", "&pound;15", "GBP 12", "12 GBP". Only
+ *  currency-marked amounts, so weights ("a 10 pound cat") and counts never match. */
+const PRICE_RE = /(?:£|&pound;|&#163;)\s?\d|\bGBP\s?\d|\d\s?GBP\b/i;
+
+/** True when the text states a price. Articles must not: the profit agent
+ *  reprices continuously, so a written price is soon a wrong one. */
+export function statesPrice(text: string): boolean {
+  return PRICE_RE.test(text);
+}
+
 export interface BlogQualityContext {
   minWords?: number; // floor (default 350: a real guide, not a thin snippet)
   maxWords?: number; // ceiling (default 1200)
@@ -98,6 +108,15 @@ export function findBlogIssues(draft: BlogDraft, ctx: BlogQualityContext = {}): 
   if (faqCount < 3) {
     issues.push(`Include a "faq" array of 3-5 questions pet owners genuinely ask about this topic, each with a grounded 40-80 word plain-text answer (currently ${faqCount}).`);
   }
+  const pricedIn = [
+    statesPrice(draft.bodyHtml) ? 'the body' : '',
+    statesPrice(draft.excerpt ?? '') ? 'the excerpt' : '',
+    statesPrice(md) ? 'the meta description' : '',
+    (draft.faq ?? []).some((f) => statesPrice(f.q) || statesPrice(f.a)) ? 'the FAQ' : ''
+  ].filter(Boolean);
+  if (pricedIn.length) {
+    issues.push(`A price is stated in ${pricedIn.join(', ')}. Remove every price, price band and budget figure: our prices change daily, so link the product instead and let its page show the live price.`);
+  }
   return issues;
 }
 
@@ -106,6 +125,9 @@ export function findBlogIssues(draft: BlogDraft, ctx: BlogQualityContext = {}): 
 // for the reviewer. Kept deliberately broad (false positives are cheap: a human
 // glances at the line; a missed fabricated health claim is not).
 const CLAIM_PATTERNS: { label: string; re: RegExp }[] = [
+  // First, so a priced sentence is always named as such: the reviser is asked
+  // to remove prices, and one that survives must be visible at review.
+  { label: 'price stated', re: PRICE_RE },
   { label: 'medical/treatment claim', re: /\b(?:cures?|treats?|heals?|prevents?|diagnos\w+|remed(?:y|ies|ial)|therapeutic)\b/i },
   { label: 'veterinary endorsement', re: /\b(?:vet(?:erinarian)?[- ]?(?:recommended|approved|endorsed)|clinically proven|scientifically proven)\b/i },
   { label: 'dosage/quantity claim', re: /\b\d+(?:\.\d+)?\s?(?:mg|ml|g|kg|mcg|iu)\b|\b\d+\s?(?:times?|x)\s?(?:a|per)\s?(?:day|week)\b|\bper\s?(?:kg|kilo|pound|lb)\b/i },

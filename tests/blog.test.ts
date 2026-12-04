@@ -8,7 +8,7 @@ import { createDraftArticle, renameBlog, findBlog, updateArticleAssets, getPubli
 import { extractProductHandles, selectShopBlock, pickHeroFields } from '../src/blog/select';
 import { pickComboHandles, availableByHandle } from '../src/blog/combo';
 import { pickBlogHeroImage, getProductImages } from '../src/blog/hero';
-import { proposeBrief, proposeTopics, seasonForMonth, publishWindow, validateDemandSignals, plainDemandText, validateSourcedFacts, collectSourcedFacts } from '../src/blog/research';
+import { catalogText, proposeBrief, proposeTopics, seasonForMonth, publishWindow, validateDemandSignals, plainDemandText, validateSourcedFacts, collectSourcedFacts } from '../src/blog/research';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 import { isApprovedSourceUrl, scrubExternalLinks, approvedSourcesPromptLine } from '../src/blog/sources';
@@ -127,6 +127,87 @@ describe('blog quality gate', () => {
   });
 });
 
+// A fake LLM that also records every request body, so a test can read what the
+// model was actually told.
+function capturingLlm(objs: unknown[], seen: string[]): LlmClient {
+  let i = 0;
+  const fetchImpl = (async (_url: unknown, init?: { body?: unknown }) => {
+    seen.push(String(init?.body ?? ''));
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify(objs[Math.min(i++, objs.length - 1)]) } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 }, model: 'test'
+    }), { status: 200 });
+  }) as unknown as typeof fetch;
+  return new LlmClient({ openrouter: 'k' }, fetchImpl);
+}
+
+describe('blog posts state no prices (they go stale when the profit agent reprices)', () => {
+  const priced = (s: string) => findBlogIssues({ ...GOOD_DRAFT, ...JSON.parse(s) }).join(' | ');
+  it('a price in the body is an issue for the reviser', () => {
+    expect(findBlogIssues({ ...GOOD_DRAFT, bodyHtml: GOOD_BODY + '<p>The bed is listed at £43.99.</p>' }).join(' | ')).toMatch(/price/i);
+    expect(findBlogIssues({ ...GOOD_DRAFT, bodyHtml: GOOD_BODY + '<p>Keep each item under &pound;15.</p>' }).join(' | ')).toMatch(/price/i);
+    expect(findBlogIssues({ ...GOOD_DRAFT, bodyHtml: GOOD_BODY + '<p>It costs GBP 12 today.</p>' }).join(' | ')).toMatch(/price/i);
+  });
+  it('a price in the excerpt, the meta description or a FAQ answer is an issue too', () => {
+    expect(priced(JSON.stringify({ excerpt: 'Gifts from £10 that pets actually use, chosen for winter.' }))).toMatch(/price/i);
+    expect(priced(JSON.stringify({ metaDescription: 'Practical Christmas gifts for dogs and cats from £10, chosen to last all winter.' }))).toMatch(/price/i);
+    expect(findBlogIssues({ ...GOOD_DRAFT, faq: [...GOOD_FAQ.slice(0, 2), { q: 'How much is a fountain?', a: 'Ours is £46.99 at the moment.' }] }).join(' | ')).toMatch(/price/i);
+  });
+  it('weights and counts are not prices', () => {
+    expect(findBlogIssues({ ...GOOD_DRAFT, bodyHtml: GOOD_BODY + '<p>A 10 pound cat needs 3 bowls and a 40g tub lasts 2 weeks.</p>' })).toEqual([]);
+  });
+  it('a price that survives the reviser is shown to the owner as a claim flag', () => {
+    const flags = findClaimFlags('<p>The bed is listed at £43.99.</p><p>Cats like height.</p>');
+    expect(flags.map((f) => f.concern)).toEqual(['price stated']);
+  });
+});
+
+describe('the writer only recommends what the store stocks', () => {
+  const pack: FactPack = { collectionHandle: 'pet-health', collectionTitle: 'Pet Health', collectionPath: '/collections/pet-health', products: [{ title: 'Fountain', handle: 'fountain', path: '/products/fountain', priceGbp: 47.99, available: true }] };
+  const brief = { title: GOOD_DRAFT.title, angle: 'a', targetKeyword: 'k', collectionHandle: 'pet-health', whyNow: 'w', keyPoints: ['lick mats', 'bandanas', 'dental treats'] };
+
+  it('the drafter is told to name no price and to suggest no product type outside its list', async () => {
+    const seen: string[] = [];
+    await draftArticle(capturingLlm([GOOD_DRAFT], seen), STORE, CFG, brief, pack);
+    const system = JSON.parse(seen[0]).messages[0].content as string;
+    expect(system).toMatch(/never state a price/i);
+    expect(system).toMatch(/never suggest a product type that is not in that list/i);
+    // The brief's own points must not outrank the stock list.
+    expect(system).toMatch(/if a point in the brief names one/i);
+  });
+
+  it('catalogText lists every collection with its in-stock titles, and nothing sold out', () => {
+    const text = catalogText([
+      pack,
+      { collectionHandle: 'pet-toys', collectionTitle: 'Pet Toys', collectionPath: '/collections/pet-toys', products: [
+        { title: 'Plush Toy', handle: 'plush', path: '/products/plush', priceGbp: 10.99, available: true },
+        { title: 'Gone Ball', handle: 'gone', path: '/products/gone', priceGbp: 5, available: false }
+      ] }
+    ]);
+    expect(text).toBe('- Pet Health [pet-health]: Fountain\n- Pet Toys [pet-toys]: Plush Toy');
+  });
+
+  it('catalogText caps the titles per collection', () => {
+    const many: FactPack = { ...pack, products: Array.from({ length: 9 }, (_, i) => ({ title: `P${i}`, handle: `p${i}`, path: `/products/p${i}`, priceGbp: 1, available: true })) };
+    expect(catalogText([many], 3)).toBe('- Pet Health [pet-health]: P0, P1, P2');
+  });
+
+  // The gift guide's brief came from the owner's freehand topic, and that path
+  // was never shown the catalog: its key points named lick mats, bandanas and
+  // dental treats, none of them stocked, and the drafter was told to cover them.
+  it('a brief researched from a freehand topic is built on the in-stock catalog', async () => {
+    const seen: string[] = [];
+    const good = { title: 'Christmas gift guide', angle: 'a', targetKeyword: 'k', collectionHandle: 'pet-health', whyNow: 'w', keyPoints: ['x', 'y', 'z'] };
+    await proposeBrief(capturingLlm([good], seen), STORE, CFG, {
+      validHandles: ['pet-health'], window: { season: 'winter', months: ['January', 'February', 'March'] },
+      topicHint: 'Christmas gift guide', catalog: '- Pet Health [pet-health]: Fountain'
+    });
+    const system = JSON.parse(seen[0]).messages[0].content as string;
+    expect(system).toContain('- Pet Health [pet-health]: Fountain');
+    expect(system).toMatch(/never name a product type that is not in that list/i);
+  });
+});
+
 describe('blog grounding prompt', () => {
   it('lists only available products with exact paths', () => {
     const pack: FactPack = {
@@ -138,8 +219,20 @@ describe('blog grounding prompt', () => {
     };
     const text = factPackToPrompt(pack);
     expect(text).toContain('/collections/pet-health');
-    expect(text).toContain('Fountain (link: /products/fountain, price: GBP 47.99)');
+    expect(text).toContain('Fountain (link: /products/fountain)');
     expect(text).not.toContain('Sold Out Bowl'); // unavailable products are not offered
+  });
+
+  // 2026-12-04: a gift guide quoted a bed at GBP 43.99 and the profit agent
+  // repriced it to 39.99 six hours later. A price the writer never sees is a
+  // price it cannot write, so the pack carries none.
+  it('gives the writer no prices', () => {
+    const pack: FactPack = {
+      collectionHandle: 'pet-health', collectionTitle: 'Pet Health', collectionPath: '/collections/pet-health',
+      products: [{ title: 'Fountain', handle: 'fountain', path: '/products/fountain', priceGbp: 47.99, available: true }]
+    };
+    const text = factPackToPrompt(pack);
+    expect(text).not.toMatch(/47\.99|GBP|£/);
   });
 
   it('groundCollection marks a product available only when it is on the Online Store (not just availableForSale)', async () => {
