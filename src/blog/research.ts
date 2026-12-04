@@ -83,9 +83,19 @@ export function validateBrief(v: unknown, validHandles: string[]): BlogBrief | n
   return { title: title.slice(0, 180), angle: angle.slice(0, 400), targetKeyword: targetKeyword.slice(0, 120), collectionHandle, whyNow: whyNow.slice(0, 400), keyPoints };
 }
 
+/** The in-stock catalog as prompt text: one line per collection with the titles
+ *  a shopper can actually buy. Sold-out and off-storefront products are left
+ *  out, so nothing built on this text can promise them. */
+export function catalogText(packs: FactPack[], perCollection = 6): string {
+  return packs.map((p) => {
+    const names = p.products.filter((x) => x.available).slice(0, perCollection).map((x) => x.title).join(', ');
+    return `- ${p.collectionTitle} [${p.collectionHandle}]: ${names}`;
+  }).join('\n');
+}
+
 function buildBriefSystem(
   validHandles: string[], window: { season: string; months: string[] },
-  seeds: TopicSeed[], topicHint: string | undefined, useWeb: boolean
+  seeds: TopicSeed[], topicHint: string | undefined, useWeb: boolean, catalog?: string
 ): string {
   // Same web-first/hermetic-fallback split as the topic suggestions: web framing
   // ranks by REAL current demand; the hermetic variant keeps the feature alive
@@ -101,12 +111,18 @@ function buildBriefSystem(
     demand,
     'It must be honest and evergreen-to-seasonal, never clickbait, never a topic we cannot tie to a real product category.',
     `The collectionHandle in your brief MUST be exactly one of these real handles: ${validHandles.join(', ')}.`,
+    // The drafter is told to cover every key point, so a point naming something
+    // we do not sell becomes a recommendation to buy it (2026-12-04: lick mats,
+    // bandanas and dental treats in a gift guide, none of them stocked).
+    catalog
+      ? `Our real collections and their in-stock products:\n${catalog}\nThat list is everything we sell. Every key point must be coverable with the products of the collection you choose, and you must never name a product type that is not in that list, even when the owner's direction suggests one: build the point around the nearest listed products instead.`
+      : '',
     // Forward-looking for the same reason as the topic chooser: a brief written
     // against TODAY's season ships a guide that is already a month late.
     `This guide is published now but will be READ across ${monthList} (${window.season}). Fit that window, not today's weather; otherwise prefer a strong evergreen.`,
     topicHint ? `The owner suggested this direction, build the brief around it: ${topicHint}` : `Some evergreen starting points (you may use or improve one, or propose your own): ${seeds.map((s) => `${s.workingTitle} [${s.collectionHandle}]`).join('; ')}.`,
     'Respond with ONLY JSON: {"title": <specific search-friendly title>, "angle": <the specific promise of the piece>, "targetKeyword": <primary search intent>, "collectionHandle": <one real handle from the list>, "whyNow": <one sentence: why this topic now, citing the demand signal>, "keyPoints": <array of 3-6 short points the article should cover>}.'
-  ].join(' ');
+  ].filter(Boolean).join(' ');
 }
 
 /**
@@ -118,7 +134,11 @@ function buildBriefSystem(
  */
 export async function proposeBrief(
   llm: LlmClient, store: TenantStore, cfg: TenantConfig,
-  opts: { validHandles: string[]; window: { season: string; months: string[] }; topicHint?: string }
+  opts: {
+    validHandles: string[]; window: { season: string; months: string[] }; topicHint?: string;
+    /** catalogText() of the grounded collections: what the brief may build on. */
+    catalog?: string;
+  }
 ): Promise<BlogBrief | null> {
   const chain = resolveChain(cfg, 'text');
   const seeds = SEED_TOPICS.filter((s) => opts.validHandles.includes(s.collectionHandle));
@@ -129,7 +149,7 @@ export async function proposeBrief(
   // the hermetic branch below, which no longer claims to know what is trending.
   const web = await llm.jsonChain<BlogBrief>({
     chain: resolveSearchChain(cfg), maxTokens: 700, web: { maxResults: 6, required: true },
-    system: buildBriefSystem(opts.validHandles, opts.window, seeds, opts.topicHint, true),
+    system: buildBriefSystem(opts.validHandles, opts.window, seeds, opts.topicHint, true, opts.catalog),
     user,
     validate: (v) => validateBrief(v, opts.validHandles)
   });
@@ -141,7 +161,7 @@ export async function proposeBrief(
 
   const r = await llm.jsonChain<BlogBrief>({
     chain, maxTokens: 700,
-    system: buildBriefSystem(opts.validHandles, opts.window, seeds, opts.topicHint, false),
+    system: buildBriefSystem(opts.validHandles, opts.window, seeds, opts.topicHint, false, opts.catalog),
     user,
     validate: (v) => validateBrief(v, opts.validHandles)
   });
@@ -490,10 +510,7 @@ export async function proposeTopics(
     return { candidates: [], demand: { grounded: false, signals: [], note: 'No collection was eligible.' } };
   }
 
-  const catalog = opts.packs.map((p) => {
-    const names = p.products.filter((x) => x.available).slice(0, 6).map((x) => x.title).join(', ');
-    return `- ${p.collectionTitle} [${p.collectionHandle}]: ${names}`;
-  }).join('\n');
+  const catalog = catalogText(opts.packs);
 
   // STEP 1: go and find out what people are actually searching for. Separating
   // this from topic generation is the substance of the 2026-08-11 change. The

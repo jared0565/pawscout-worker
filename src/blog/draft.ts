@@ -24,8 +24,10 @@ export function sanitizeBlogHtml(html: string): string {
 const BLOG_STORE_CONTEXT =
   'Active Paw is a UK pet-care store for dogs and cats. It ships to the UK and internationally. ' +
   'NEVER claim or imply Active Paw ships or dispatches from its own UK warehouse, and never name a dispatch country or a supplier. ' +
-  'Do not invent prices, delivery dates, discounts, stock levels, statistics, or study citations. The ONLY statistics or external claims you may use are the VERIFIED FACTS explicitly provided to you, cited with their source link. ' +
-  'You may reference ONLY the real products given to you in the facts, using their EXACT link paths.';
+  'Never state a price, a price band or a budget figure anywhere (body, excerpt, meta description, FAQ): our prices change daily and the product page shows the live one. ' +
+  'Do not invent delivery dates, discounts, stock levels, statistics, or study citations. The ONLY statistics or external claims you may use are the VERIFIED FACTS explicitly provided to you, cited with their source link. ' +
+  'You may reference ONLY the real products given to you in the facts, using their EXACT link paths. ' +
+  'That product list is everything we sell for this article: never suggest a product type that is not in that list (an accessory, treat or toy we may not stock). If a point in the brief names one, cover the idea with the listed products or leave it out.';
 
 const BLOG_WRITING_RULES =
   'You are an expert pet-care writer for Active Paw. Write a genuinely useful, honest buying-guide / how-to article for pet owners. ' +

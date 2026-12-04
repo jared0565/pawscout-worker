@@ -16,7 +16,7 @@ import type { BlogBrief, BlogTopicCandidate, DemandEvidence } from './types';
 // ever asked "what season is it" in order to CHOOSE a topic, which is exactly the
 // question that needs to lead the calendar. seasonForMonth stays exported and is
 // still what publishWindow is built from.
-import { proposeBrief, proposeTopics, validateBrief, publishWindow, collectSourcedFacts, type DemandMode } from './research';
+import { proposeBrief, proposeTopics, validateBrief, publishWindow, collectSourcedFacts, catalogText, type DemandMode } from './research';
 import { GoogleSuggestSource } from './demand-suggest';
 import { groundCollection } from './ground';
 import { draftArticle } from './draft';
@@ -158,8 +158,18 @@ export async function runBlogPipeline(
   // else research fresh from an optional freehand topic hint.
   let brief = resolvePipelineBrief(opts.brief, validHandles);
   if (!brief) {
+    // Show the researcher what is in stock BEFORE it writes key points: the
+    // drafter covers every point, so a point about something we do not sell
+    // ends up as a recommendation to buy it. A collection that fails to ground
+    // is simply absent from the list (never a reason to fail the run).
+    const stocked: FactPack[] = [];
+    for (const h of validHandles) {
+      const p = await groundCollection(admin, h);
+      if (p && p.products.some((x) => x.available)) stocked.push(p);
+    }
     brief = await proposeBrief(llm, store, cfg, {
-      validHandles, window: publishWindow(opts.nowMonth0), topicHint: opts.topicHint
+      validHandles, window: publishWindow(opts.nowMonth0), topicHint: opts.topicHint,
+      catalog: stocked.length ? catalogText(stocked, 30) : undefined
     });
   }
   if (!brief) return { ok: false, error: 'Research agent could not produce a brief.' };
