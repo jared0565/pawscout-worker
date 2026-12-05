@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  extractBodyProductHandles, resolveHandleLiveness, healArticleBody, runArticleHealth
+  extractBodyProductHandles, resolveHandleLiveness, resolveHandleStatus, healArticleBody, runArticleHealth
 } from '../src/blog/article-health';
 import { LlmClient } from '../src/llm';
 import type { AdminGraphql } from '../src/shopify-admin';
@@ -44,6 +44,33 @@ describe('resolveHandleLiveness', () => {
     expect(map.get('live-one')).toBe(true);
     expect(map.get('archived-one')).toBe(false);
     expect(map.get('gone-entirely')).toBe(false);
+  });
+});
+
+// A guide must only point at products a reader can buy. On 2026-12-05 three
+// published guides linked ten sold-out products: the pages still opened, so the
+// "is it a 404" check passed them every night.
+describe('resolveHandleStatus (live, sold out, dead)', () => {
+  it('a stocked product is live, a tracked product with nothing left is sold out, a gone one is dead', async () => {
+    const admin = (async () => ({ products: { nodes: [
+      { handle: 'stocked', onlineStoreUrl: 'https://x/products/stocked', tracksInventory: true, totalInventory: 7 },
+      { handle: 'empty', onlineStoreUrl: 'https://x/products/empty', tracksInventory: true, totalInventory: 0 },
+      { handle: 'oversold', onlineStoreUrl: 'https://x/products/oversold', tracksInventory: true, totalInventory: -2 },
+      { handle: 'archived', onlineStoreUrl: null, tracksInventory: true, totalInventory: 9 }
+    ] } })) as unknown as AdminGraphql;
+    const map = await resolveHandleStatus(admin, ['stocked', 'empty', 'oversold', 'archived', 'absent']);
+    expect(Object.fromEntries(map)).toEqual({
+      stocked: 'live', empty: 'sold-out', oversold: 'sold-out', archived: 'dead', absent: 'dead'
+    });
+  });
+
+  it('never calls a product sold out on missing evidence: untracked or unreported stock is live', async () => {
+    const admin = (async () => ({ products: { nodes: [
+      { handle: 'untracked', onlineStoreUrl: 'https://x/products/untracked', tracksInventory: false, totalInventory: 0 },
+      { handle: 'unreported', onlineStoreUrl: 'https://x/products/unreported' }
+    ] } })) as unknown as AdminGraphql;
+    const map = await resolveHandleStatus(admin, ['untracked', 'unreported']);
+    expect(Object.fromEntries(map)).toEqual({ untracked: 'live', unreported: 'live' });
   });
 });
 
@@ -94,6 +121,30 @@ describe('healArticleBody', () => {
     expect(r.body).not.toContain('/products/dead-bed');
     expect(r.body).toContain('Waterproof Elevated Bed');
     expect(r.samples[0]).toContain('(unlinked)');
+  });
+
+  it('two replaced links never land on the same product: the second falls back to the collection', async () => {
+    // The fake model answers the same handle both times. The second answer is
+    // outside the cage, because that product was just used.
+    const llm = fakeLlm([{ handle: 'cooling-mat-xl', anchorText: 'Cooling Mat XL' }]);
+    const r = await healArticleBody(llm, STORE, CFG, {
+      body: '<ul><li><a href="/products/gone-a">Bed A</a></li><li><a href="/products/gone-b">Bed B</a></li></ul>',
+      articleTitle: 'Beds guide', deadHandles: ['gone-a', 'gone-b'],
+      candidates: CANDIDATES, collectionPath: '/collections/pet-accessories'
+    });
+    expect((r.body.match(/\/products\/cooling-mat-xl/g) ?? []).length).toBe(1);
+    expect(r.body).toContain('<a href="/collections/pet-accessories">Bed B</a>');
+  });
+
+  it('a product the article already links is never offered as a replacement', async () => {
+    const llm = fakeLlm([{ handle: 'cooling-mat-xl', anchorText: 'Cooling Mat XL' }]);
+    const r = await healArticleBody(llm, STORE, CFG, {
+      body: '<p><a href="/products/gone-a">Bed A</a> and the <a href="/products/cooling-mat-xl">mat</a>.</p>',
+      articleTitle: 'Beds guide', deadHandles: ['gone-a'],
+      candidates: CANDIDATES, collectionPath: '/collections/pet-accessories'
+    });
+    expect((r.body.match(/\/products\/cooling-mat-xl/g) ?? []).length).toBe(1);
+    expect(r.body).toContain('<a href="/collections/pet-accessories">Bed A</a>');
   });
 
   it('a healthy body is returned byte-identical', async () => {
@@ -171,6 +222,50 @@ describe('runArticleHealth (end to end with fake admin)', () => {
     expect(bodyUpdates[0].body).toContain('/products/elevated-mesh-dog-bed');
     expect(bodyUpdates[0].body).not.toContain('/products/dead-bed');
     expect(enrichCalls).toEqual(['gid://a/1']); // only the article with dead curated picks
+  });
+
+  it('a sold-out body link is replaced like a dead one; a sold-out shop-block pick is left to the theme', async () => {
+    const bodyUpdates: string[] = [];
+    const admin = (async (query: string, vars?: Record<string, unknown>) => {
+      if (query.includes('pawscoutHealthArticles')) {
+        return { blogs: { nodes: [{ handle: 'guides', articles: { nodes: [
+          { id: 'gid://a/1', title: 'Cat guide', tags: ['pet-toys'],
+            body: '<p>Try the <a href="/products/empty-tree">cat tree</a> or the <a href="/products/stocked-post">post</a>.</p>',
+            metafield: { value: '["empty-tree","stocked-post"]' } }
+        ], pageInfo: { hasNextPage: false } } }] } };
+      }
+      if (query.includes('pawscoutProductsByHandles')) {
+        return { products: { nodes: [
+          { handle: 'empty-tree', onlineStoreUrl: 'https://x/products/empty-tree', tracksInventory: true, totalInventory: 0 },
+          { handle: 'stocked-post', onlineStoreUrl: 'https://x/products/stocked-post', tracksInventory: true, totalInventory: 4 }
+        ] } };
+      }
+      if (query.includes('pawscoutBlogGround')) {
+        return { collections: { nodes: [{ handle: 'pet-toys', title: 'Pet Toys', products: { nodes: [
+          { handle: 'empty-tree', title: 'Cat Tree', onlineStoreUrl: 'https://x/products/empty-tree', featuredImage: null,
+            variants: { nodes: [{ price: '66.99', availableForSale: false }] } },
+          { handle: 'stocked-post', title: 'Scratching Post', onlineStoreUrl: 'https://x/products/stocked-post', featuredImage: null,
+            variants: { nodes: [{ price: '55.99', availableForSale: true }] } }
+        ] } }] } };
+      }
+      if (query.includes('pawscoutHealthArticleUpdate')) {
+        bodyUpdates.push((vars?.article as { body: string }).body);
+        return { articleUpdate: { userErrors: [] } };
+      }
+      throw new Error('unexpected query: ' + query.slice(0, 60));
+    }) as unknown as AdminGraphql;
+    const enrichCalls: string[] = [];
+    const fakeEnrich = (async (_e: any, _s: any, _c: any, o: { articleId?: string }) => { enrichCalls.push(o.articleId!); return { ok: true }; }) as any;
+
+    const r = await runArticleHealth(ENV_NO_LLM, STORE, CFG, admin, undefined as any, fakeEnrich);
+    expect(r.soldOutLinks).toBe(1);
+    expect(r.deadLinks).toBe(0);
+    expect(r.bodiesHealed).toBe(1);
+    expect(bodyUpdates[0]).not.toContain('/products/empty-tree');
+    expect(bodyUpdates[0]).toContain('<a href="/collections/pet-toys">cat tree</a>');
+    expect(bodyUpdates[0]).toContain('/products/stocked-post');
+    expect(enrichCalls).toEqual([]);
+    expect(r.samples[0]).toContain('sold out');
   });
 
   it('without an LLM the heal still lands on the funnel collection', async () => {

@@ -29,6 +29,9 @@ export interface ArticleHealthResult {
   articlesScanned: number;
   linksChecked: number;
   deadLinks: number;
+  /** Body links to a product that still has a page but nothing to sell. They
+   *  are replaced exactly like dead ones, and counted apart from them. */
+  soldOutLinks: number;
   bodiesHealed: number;
   metafieldsRefreshed: number;
   /** External links found on ALREADY-PUBLISHED articles and repointed or
@@ -57,26 +60,46 @@ export function extractBodyProductHandles(html: string): string[] {
 // Validated against the pinned 2026-04 Admin schema (shopify-admin skill,
 // 2026-07-19). onlineStoreUrl is the 404 truth: null when the product is
 // archived, draft, or unpublished from the Online Store channel.
+// tracksInventory + totalInventory are the stock truth (2026-12-05): a product
+// can keep its page and still have nothing to sell. Three published guides
+// linked ten such products and the 404 check passed them every night.
 const PRODUCTS_BY_HANDLES = `query pawscoutProductsByHandles($q: String!) {
-  products(first: 50, query: $q) { nodes { handle onlineStoreUrl status } }
+  products(first: 50, query: $q) { nodes { handle onlineStoreUrl status tracksInventory totalInventory } }
 }`;
 
-/** handle -> live (reachable on the storefront). Handles absent from the shop
- *  resolve to false. Queried in chunks of 25 exact-handle OR terms. */
-export async function resolveHandleLiveness(admin: AdminGraphql, handles: string[]): Promise<Map<string, boolean>> {
-  const map = new Map<string, boolean>();
-  for (const h of handles) map.set(h, false);
+/** `live` can be bought, `sold-out` has a page but no stock, `dead` has no page. */
+export type HandleStatus = 'live' | 'sold-out' | 'dead';
+
+/**
+ * handle -> status. Handles absent from the shop are dead. Sold out needs
+ * positive evidence (inventory tracked AND none left): a product whose stock is
+ * untracked or unreported stays live, so a missing field can never rewrite an
+ * article. Queried in chunks of 25 exact-handle OR terms.
+ */
+export async function resolveHandleStatus(admin: AdminGraphql, handles: string[]): Promise<Map<string, HandleStatus>> {
+  const map = new Map<string, HandleStatus>();
+  for (const h of handles) map.set(h, 'dead');
   for (let i = 0; i < handles.length; i += 25) {
     const chunk = handles.slice(i, i + 25);
     const q = chunk.map((h) => `handle:${h}`).join(' OR ');
     const data = await admin(PRODUCTS_BY_HANDLES, { q }) as {
-      products?: { nodes?: { handle?: string; onlineStoreUrl?: string | null }[] };
+      products?: { nodes?: { handle?: string; onlineStoreUrl?: string | null; tracksInventory?: boolean; totalInventory?: number | null }[] };
     };
     for (const n of data.products?.nodes ?? []) {
-      if (n?.handle && map.has(n.handle.toLowerCase())) map.set(n.handle.toLowerCase(), !!n.onlineStoreUrl);
+      const h = n?.handle?.toLowerCase();
+      if (!h || !map.has(h)) continue;
+      if (!n.onlineStoreUrl) { map.set(h, 'dead'); continue; }
+      const soldOut = n.tracksInventory === true && typeof n.totalInventory === 'number' && n.totalInventory <= 0;
+      map.set(h, soldOut ? 'sold-out' : 'live');
     }
   }
   return map;
+}
+
+/** handle -> reachable on the storefront (sold out still counts as reachable). */
+export async function resolveHandleLiveness(admin: AdminGraphql, handles: string[]): Promise<Map<string, boolean>> {
+  const status = await resolveHandleStatus(admin, handles);
+  return new Map([...status].map(([h, s]) => [h, s !== 'dead']));
 }
 
 function escapeRe(s: string): string {
@@ -119,10 +142,15 @@ export async function healArticleBody(
 ): Promise<{ body: string; samples: string[] }> {
   let body = opts.body;
   const samples: string[] = [];
-  const candidateHandles = new Set(opts.candidates.map((c) => c.handle.toLowerCase()));
   const byHandle = new Map(opts.candidates.map((c) => [c.handle.toLowerCase(), c]));
+  // A replacement must be a product the article does not already point at, and
+  // each one is used once. Otherwise a guide with several unavailable links
+  // ends up recommending the same product in every bullet.
+  const taken = new Set(extractBodyProductHandles(body));
 
   for (const dead of opts.deadHandles) {
+    const offered = opts.candidates.filter((c) => !taken.has(c.handle.toLowerCase()));
+    const candidateHandles = new Set(offered.map((c) => c.handle.toLowerCase()));
     const anchorRe = new RegExp(`<a\\b[^>]*href\\s*=\\s*["']/products/${escapeRe(dead)}["'][^>]*>([\\s\\S]*?)</a>`, 'gi');
     const anchors = [...body.matchAll(anchorRe)];
     if (!anchors.length) continue;
@@ -130,18 +158,18 @@ export async function healArticleBody(
     let replacement: ((inner: string) => string) | null = null;
     let target = '';
 
-    if (opts.candidates.length && llm.available) {
+    if (offered.length && llm.available) {
       const chain = resolveChain(cfg, 'text');
       const r = await llm.jsonChain<{ handle: string | null; anchorText: string }>({
         chain, maxTokens: 300,
         system:
-          'A pet-care article links a product that no longer exists. From CANDIDATES (real, live products), pick the ONE most congruent with the anchor context and write natural replacement anchor text naming it (plain text, max 90 chars, no dashes of the em/en kind). ' +
+          'A pet-care article links a product that can no longer be bought. From CANDIDATES (real, live products), pick the ONE most congruent with the anchor context and write natural replacement anchor text naming it (plain text, max 90 chars, no dashes of the em/en kind). ' +
           'Respond with ONLY JSON: {"handle": <a candidate handle>, "anchorText": <the text>}. If no candidate genuinely fits the context, respond {"handle": null}.',
         user: JSON.stringify({
           articleTitle: opts.articleTitle,
           deadHandle: dead,
           anchorTexts: anchors.map((a) => htmlToText(a[1]).slice(0, 200)),
-          candidates: opts.candidates.map((c) => ({ handle: c.handle, title: c.title }))
+          candidates: offered.map((c) => ({ handle: c.handle, title: c.title }))
         }),
         validate: (v) => validateHealPick(v, candidateHandles)
       });
@@ -152,6 +180,7 @@ export async function healArticleBody(
           const text = escapeHtml(r.value.anchorText);
           replacement = () => `<a href="${c.path}">${text}</a>`;
           target = c.path;
+          taken.add(c.handle.toLowerCase());
         }
       }
     }
@@ -233,7 +262,7 @@ export async function runArticleHealth(
   enrich: typeof enrichBlogPost = enrichBlogPost // injectable for tests
 ): Promise<ArticleHealthResult> {
   const result: ArticleHealthResult = {
-    articlesScanned: 0, linksChecked: 0, deadLinks: 0, bodiesHealed: 0, metafieldsRefreshed: 0,
+    articlesScanned: 0, linksChecked: 0, deadLinks: 0, soldOutLinks: 0, bodiesHealed: 0, metafieldsRefreshed: 0,
     externalLinksFixed: 0, errors: [], samples: []
   };
   let data: {
@@ -281,10 +310,16 @@ export async function runArticleHealth(
         };
 
         if (all.length) {
-          const live = await resolveHandleLiveness(admin, all);
-          const deadBody = bodyHandles.filter((h) => !live.get(h));
-          deadCurated = curated.filter((h) => !live.get(h.toLowerCase()));
-          result.deadLinks += deadBody.length;
+          const status = await resolveHandleStatus(admin, all);
+          // The body must only point at products a reader can buy, so a
+          // sold-out link is replaced like a dead one. The shop block is
+          // different: the theme already hides unavailable picks at render
+          // time, so only a DEAD curated pick is worth a refresh.
+          const soldOutBody = bodyHandles.filter((h) => status.get(h) === 'sold-out');
+          const deadBody = bodyHandles.filter((h) => status.get(h) !== 'live');
+          deadCurated = curated.filter((h) => (status.get(h.toLowerCase()) ?? 'dead') === 'dead');
+          result.deadLinks += deadBody.length - soldOutBody.length;
+          result.soldOutLinks += soldOutBody.length;
 
           if (deadBody.length) {
             const p = await groundPack();
@@ -296,7 +331,11 @@ export async function runArticleHealth(
               body: workingBody, articleTitle: a.title ?? a.id, deadHandles: deadBody, candidates, collectionPath
             });
             workingBody = healed.body;
-            for (const s of healed.samples) if (result.samples.length < 12) result.samples.push(s);
+            for (const s of healed.samples) {
+              if (result.samples.length >= 12) break;
+              const wasSoldOut = soldOutBody.some((h) => s.includes(`/products/${h} -> `));
+              result.samples.push(wasSoldOut ? `${s} (sold out)` : s);
+            }
           }
         }
 
@@ -349,7 +388,7 @@ export async function runArticleHealth(
     }
   }
   if (result.bodiesHealed || result.metafieldsRefreshed || result.externalLinksFixed) {
-    console.log(`article-health: healed ${result.bodiesHealed} body(ies), refreshed ${result.metafieldsRefreshed} shop block(s), ${result.deadLinks} dead link(s) found`);
+    console.log(`article-health: healed ${result.bodiesHealed} body(ies), refreshed ${result.metafieldsRefreshed} shop block(s), ${result.deadLinks} dead link(s) and ${result.soldOutLinks} sold-out link(s) found`);
   }
   if (result.externalLinksFixed) {
     // Loud on purpose. A published article carrying an external link is the
