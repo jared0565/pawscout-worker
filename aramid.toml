@@ -84,9 +84,33 @@ timeout_s = 600
 # mutants finishing in about the suite's own time) runs two mutants in ~22 min;
 # the worst case (budget plus one 1.5 x 900s mutant) ~39 min, inside the drain's
 # 5400s hard deadline.
+#
+# RAISED 2026-12-05 (owner's decision): baseline 900 -> 1500, wall budget 1000 ->
+# 1600. The paragraphs above are kept as the record of the earlier values.
+#
+# Why: the revisit condition above was met. `aramid status` on 2026-12-05 showed
+# one baseline that ran out the whole 900s clock ("npm test did not finish
+# within the 900s budget", last seen at 63d165e, attempt 1 of 3). The unresolved
+# timeout stayed on the gate rows that followed and turned `consumers_healthy`
+# red in `aramid fleet` (breaking row 2026-12-05T05:08:53Z, notice
+# 2a0c051b89e1).
+#
+# What was measured the same day: the pre-push gate, which runs the same
+# `npm test` plus the scanners, took 353s in total at 05:02Z, and the scheduled
+# drain at 11:00Z drained the queued item, after which the degraded line left
+# `aramid status`. So an undisturbed suite still fits 900s. The likely cause of
+# the timeout is load: a baseline that shares the machine with another full
+# test run. The raise is headroom for that case, not a fix for a slow suite.
+#
+# 1600s keeps wall_budget_s 100s above baseline_timeout_s, for the reason given
+# above: a baseline that passes is followed by at least one mutant. Worst case
+# for one item: 1600s plus one mutant at 1.5 x 1500s = 3850s (about 64 min),
+# inside the drain's 5400s hard deadline. Both factors were re-read in aramid
+# 0.21.7 (consumers/js_mutation.py `_MUTANT_BASELINE_FACTOR`, data/defaults.toml
+# `[drain].hard_deadline_s`). Revisit when a drain baseline passes 1200s.
 [js_mutation]
-baseline_timeout_s = 900
-wall_budget_s = 1000
+baseline_timeout_s = 1500
+wall_budget_s = 1600
 
 # ---------------------------------------------------------------------------
 # ONBOARDING IS COMPLETE (verified 2026-07-31, correcting a stale note here
