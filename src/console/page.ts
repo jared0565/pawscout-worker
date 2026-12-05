@@ -1307,6 +1307,7 @@ async function runBlogHealth(){
       setMsg('bloghealth-msg', ext?('Fixed '+ext+' external link(s)'):(changed?'Done':'All links healthy'), ext?'no':'ok');
       var lines=[];
       lines.push('Dead product links found: '+(r.deadLinks||0)+' of '+(r.linksChecked||0)+' checked across '+(r.articlesScanned||0)+' guides');
+      lines.push('Sold-out product links found: '+(r.soldOutLinks||0));
       lines.push('Guide bodies healed: '+(r.bodiesHealed||0));
       lines.push('Shop-this-guide blocks refreshed: '+(r.metafieldsRefreshed||0));
       // Loud line: a published guide should never carry an external link, so any
