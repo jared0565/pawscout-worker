@@ -3953,6 +3953,23 @@ export class TenantStore {
       .run();
   }
 
+  /** Record what a regenerate wrote, keyed by the Shopify article id. The
+   *  console review card reads its warnings from this row, so a rewritten
+   *  article must not keep the first draft's. A hero the rewrite did not set
+   *  keeps its recorded value. The brief and the status are left alone. */
+  async setBlogPostRewrite(shopifyArticleId: string, r: {
+    title: string; claimFlagsJson: string; relatedHandlesJson: string;
+    heroImageUrl?: string | null; heroSourceHandle?: string | null;
+  }): Promise<void> {
+    await this.db
+      .prepare(`UPDATE blog_post_drafts SET title = ?3, claim_flags_json = ?4, related_handles_json = ?5,
+                  hero_image_url = COALESCE(?6, hero_image_url), hero_source_handle = COALESCE(?7, hero_source_handle), updated_at = ?8
+                WHERE shop = ?1 AND shopify_article_id = ?2`)
+      .bind(this.shop, shopifyArticleId, r.title, r.claimFlagsJson, r.relatedHandlesJson,
+            r.heroImageUrl ?? null, r.heroSourceHandle ?? null, new Date().toISOString())
+      .run();
+  }
+
   // --- Blog syndication (phase 1, 2026-07-11): creative packs + send ledger ---
 
   async upsertSyndicationPack(p: {

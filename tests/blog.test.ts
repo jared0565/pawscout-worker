@@ -12,7 +12,7 @@ import { catalogText, proposeBrief, proposeTopics, seasonForMonth, publishWindow
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 import { isApprovedSourceUrl, scrubExternalLinks, approvedSourcesPromptLine } from '../src/blog/sources';
-import { resolvePipelineBrief } from '../src/blog/pipeline';
+import { resolvePipelineBrief, recordRewrite } from '../src/blog/pipeline';
 import { LlmClient } from '../src/llm';
 import type { AdminGraphql } from '../src/shopify-admin';
 import type { BlogBrief, BlogDraft, FactPack, GroundedProduct } from '../src/blog/types';
@@ -868,5 +868,31 @@ describe('published-status sync (D1 follows Shopify)', () => {
     expect(map.get('gid://shopify/Article/2')).toBe(false);
     expect(map.has('gid://shopify/Article/3')).toBe(false); // deleted article: absent, never flipped
     expect((await getPublishedMap(admin, [])).size).toBe(0); // no query when nothing is stale
+  });
+});
+
+describe('a rewrite records what it wrote (the console card reads the row)', () => {
+  const REWRITE = {
+    articleId: 'gid://shopify/Article/9', title: 'New title',
+    claimFlags: [{ sentence: 'It prevents boredom.', concern: 'medical/treatment claim' }],
+    relatedHandles: ['bed', 'tree'], heroImageUrl: 'https://cdn.example/h.jpg', heroSourceHandle: 'bed'
+  };
+
+  it('hands the store the new title, warnings, picks and hero for that article', async () => {
+    const calls: unknown[][] = [];
+    const store: any = { setBlogPostRewrite: async (...a: unknown[]) => { calls.push(a); } };
+    await recordRewrite(store, REWRITE);
+    expect(calls).toEqual([['gid://shopify/Article/9', {
+      title: 'New title',
+      claimFlagsJson: JSON.stringify(REWRITE.claimFlags),
+      relatedHandlesJson: '["bed","tree"]',
+      heroImageUrl: 'https://cdn.example/h.jpg',
+      heroSourceHandle: 'bed'
+    }]]);
+  });
+
+  it('never throws when the row cannot be written: the article is already rewritten', async () => {
+    const store: any = { setBlogPostRewrite: async () => { throw new Error('D1 down'); } };
+    await expect(recordRewrite(store, REWRITE)).resolves.toBeUndefined();
   });
 });
