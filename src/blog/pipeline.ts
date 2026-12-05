@@ -367,9 +367,41 @@ export async function regenerateArticle(
     // Reindex from what we just wrote so the guard sees the new picks without
     // waiting for tonight's rebuild.
     await reindexArticle(store, { articleId: existing.id, bodyHtml: draft.bodyHtml, relatedHandles: sel.handles });
+    await recordRewrite(store, {
+      articleId: existing.id, title: updated.title, claimFlags, relatedHandles: sel.handles,
+      heroImageUrl: hero.url, heroSourceHandle: hero.url ? sel.heroSourceHandle : undefined
+    });
     return { ok: true, articleId: updated.id, handle: updated.handle, title: updated.title, claimFlags };
   } catch (e) {
     return { ok: false, error: `Article update failed: ${(e as Error).message}` };
+  }
+}
+
+/**
+ * Bring the bookkeeping row in line with a regenerate. The console review card
+ * shows the row's warnings, so without this a rewritten article keeps listing
+ * the first draft's flagged sentences. Best-effort, like the insert on the
+ * create path: the article is already rewritten in Shopify, so a D1 hiccup must
+ * not read as a failed rewrite. An article with no row (authored elsewhere)
+ * updates nothing.
+ */
+export async function recordRewrite(
+  store: Pick<TenantStore, 'setBlogPostRewrite'>,
+  r: {
+    articleId: string; title: string; claimFlags: ReturnType<typeof findClaimFlags>;
+    relatedHandles: string[]; heroImageUrl?: string; heroSourceHandle?: string;
+  }
+): Promise<void> {
+  try {
+    await store.setBlogPostRewrite(r.articleId, {
+      title: r.title,
+      claimFlagsJson: JSON.stringify(r.claimFlags),
+      relatedHandlesJson: JSON.stringify(r.relatedHandles),
+      heroImageUrl: r.heroImageUrl,
+      heroSourceHandle: r.heroSourceHandle
+    });
+  } catch (e) {
+    console.warn(`blog bookkeeping update failed (article ${r.articleId} was rewritten): ${(e as Error).message}`);
   }
 }
 

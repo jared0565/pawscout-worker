@@ -130,3 +130,55 @@ describe('fail_reason and the admission funnel', () => {
     expect(await store.failureReasonCounts()).toEqual([{ reason: 'below-profit-floor', n: 2 }]);
   });
 });
+
+// A regenerate replaces the article in Shopify. The console review card reads
+// its warnings from this row, so the row has to follow: on 2026-12-05 a
+// regenerated guide's card still listed three warnings quoting sentences that
+// were no longer in the article.
+describe('a regenerated blog post refreshes its bookkeeping row', () => {
+  const ARTICLE = 'gid://shopify/Article/1';
+  const seed = (store: TenantStore, id: string) => store.insertBlogPostDraft({
+    id, shopifyArticleId: ARTICLE, blogHandle: 'guides', title: 'First title',
+    collectionHandle: 'pet-accessories', briefJson: '{"title":"First title"}',
+    claimFlagsJson: '[{"sentence":"A lick mat helps.","concern":"medical/treatment claim"}]',
+    relatedHandlesJson: '["old-a","old-b"]', heroImageUrl: 'https://cdn.example/old.jpg', heroSourceHandle: 'old-a',
+    model: 'blog-pipeline'
+  });
+
+  it('replaces the title, warnings, shop-block picks and hero, and keeps the brief', async () => {
+    const store = new TenantStore(env.DB, 'regen.myshopify.com');
+    await seed(store, 'row-1');
+    await store.setBlogPostRewrite(ARTICLE, {
+      title: 'Second title', claimFlagsJson: '[]', relatedHandlesJson: '["new-a"]',
+      heroImageUrl: 'https://cdn.example/new.jpg', heroSourceHandle: 'new-a'
+    });
+    const [row] = await store.listBlogPostDrafts();
+    expect(row.title).toBe('Second title');
+    expect(row.claim_flags_json).toBe('[]');
+    expect(row.related_handles_json).toBe('["new-a"]');
+    expect(row.hero_image_url).toBe('https://cdn.example/new.jpg');
+    expect(row.hero_source_handle).toBe('new-a');
+    expect(row.brief_json).toBe('{"title":"First title"}');
+    expect(row.status).toBe('drafted');
+  });
+
+  it('keeps the recorded hero when the regenerate set none', async () => {
+    const store = new TenantStore(env.DB, 'regen.myshopify.com');
+    await seed(store, 'row-1');
+    await store.setBlogPostRewrite(ARTICLE, { title: 'Second title', claimFlagsJson: '[]', relatedHandlesJson: '[]' });
+    const [row] = await store.listBlogPostDrafts();
+    expect(row.hero_image_url).toBe('https://cdn.example/old.jpg');
+    expect(row.hero_source_handle).toBe('old-a');
+  });
+
+  it('never touches another shop\'s row for the same article id', async () => {
+    const mine = new TenantStore(env.DB, 'regen.myshopify.com');
+    const other = new TenantStore(env.DB, 'other.myshopify.com');
+    await seed(mine, 'row-1');
+    await seed(other, 'row-2');
+    await mine.setBlogPostRewrite(ARTICLE, { title: 'Second title', claimFlagsJson: '[]', relatedHandlesJson: '[]' });
+    const [row] = await other.listBlogPostDrafts();
+    expect(row.title).toBe('First title');
+    expect(row.related_handles_json).toBe('["old-a","old-b"]');
+  });
+});
