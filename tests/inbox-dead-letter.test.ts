@@ -1,0 +1,86 @@
+/// <reference types="@cloudflare/vitest-plugin" />
+import { describe, it, expect, beforeEach } from 'vitest';
+import { env, applyD1Migrations } from 'cloudflare:test';
+import { TenantStore } from '../src/tenant-store';
+import {
+  retryDeadLetteredInbound, DEAD_LETTER_RETRY_PREFIX, DEAD_LETTER_HELD_PREFIX, DEAD_LETTER_MAX_ATTEMPTS
+} from '../src/inbox/dead-letter';
+import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
+import { DEFAULT_INBOX } from '../src/inbox/types';
+
+// Inbox audit 2026-12-05, theme T01: an email the store rejected is kept in R2
+// and ingested again on the 15-minute run, so a passing D1 error heals itself.
+
+beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
+
+const RAW = [
+  'From: Jane <jane@example.com>', 'To: support@activepaw.co.uk', 'Subject: Bed sizing',
+  'Message-ID: <dl1@example.com>', 'Date: Wed, 18 Jun 2026 10:00:00 +0000', 'Content-Type: text/plain', '',
+  'Which bed fits a 20kg dog?'
+].join('\r\n');
+
+async function seedShop() {
+  const store = new TenantStore(env.DB, 'a.myshopify.com');
+  await store.upsertTenant({ accessTokenEnc: 'tok', dekWrapped: 'd', scopes: 's' });
+  await store.seedConfig({ collectionMap: ACTIVE_PAW_COLLECTION_MAP, gates: { popularityFloor: 1, priceMin: 1, priceMax: 9, relevance: 'title' }, pricing: DEFAULT_PRICING, floors: DEFAULT_FLOORS, llm: DEFAULT_LLM, addons: DEFAULT_ADDONS, fulfil: DEFAULT_FULFIL, inbox: DEFAULT_INBOX, target: 12 });
+  return store;
+}
+
+function failingInsertDb(db: D1Database): D1Database {
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          if (/INSERT INTO inbox_messages/i.test(sql)) throw new Error('D1_ERROR: simulated outage');
+          return target.prepare(sql);
+        };
+      }
+      const v = Reflect.get(target, prop);
+      return typeof v === 'function' ? v.bind(target) : v;
+    }
+  });
+}
+
+async function keys(prefix: string): Promise<string[]> {
+  return (await env.INBOX_FILES!.list({ prefix })).objects.map((o) => o.key);
+}
+
+beforeEach(async () => {
+  for (const k of [...await keys(DEAD_LETTER_RETRY_PREFIX), ...await keys(DEAD_LETTER_HELD_PREFIX)]) await env.INBOX_FILES!.delete(k);
+});
+
+describe('retryDeadLetteredInbound', () => {
+  it('ingests a kept message and deletes it once stored', async () => {
+    const store = await seedShop();
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { attempts: '1' } });
+    await retryDeadLetteredInbound(env as any);
+    const threads = await store.listThreads(null, 10);
+    expect(threads).toHaveLength(1);
+    expect(threads[0].subject).toBe('Bed sizing');
+    expect(await keys(DEAD_LETTER_RETRY_PREFIX)).toHaveLength(0);
+  });
+
+  it('counts a failed attempt and keeps the message for the next run', async () => {
+    await seedShop();
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { attempts: '1' } });
+    await retryDeadLetteredInbound({ ...env, DB: failingInsertDb(env.DB) } as any);
+    const obj = await env.INBOX_FILES!.head(`${DEAD_LETTER_RETRY_PREFIX}one.eml`);
+    expect(obj?.customMetadata?.attempts).toBe('2');
+  });
+
+  it('moves a message to the held folder after its last allowed attempt', async () => {
+    await seedShop();
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { attempts: String(DEAD_LETTER_MAX_ATTEMPTS - 1) } });
+    await retryDeadLetteredInbound({ ...env, DB: failingInsertDb(env.DB) } as any);
+    expect(await keys(DEAD_LETTER_RETRY_PREFIX)).toHaveLength(0);
+    const held = await keys(DEAD_LETTER_HELD_PREFIX);
+    expect(held).toHaveLength(1);
+    expect(await (await env.INBOX_FILES!.get(held[0]))!.text()).toContain('Which bed fits a 20kg dog?');
+  });
+
+  it('does nothing when no message is waiting', async () => {
+    const store = await seedShop();
+    await retryDeadLetteredInbound(env as any);
+    expect(await store.listThreads(null, 10)).toHaveLength(0);
+  });
+});

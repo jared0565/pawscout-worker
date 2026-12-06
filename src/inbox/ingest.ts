@@ -5,6 +5,13 @@ import { parseAuthResults, isAutomated, isHardSpam, normalizeSubject } from './g
 import { repeatVerdict, isRepeatOf, looksLikeCustomerMessage, PROTECTED_CATEGORIES } from './repeat';
 import { storeInboundAttachments } from './attachments';
 
+/** Most characters kept of an inbound message's text and of its HTML. D1 refuses
+ * a row over 2,000,000 bytes, and an uncapped body (a long quoted chain, pasted
+ * logs, inline data images) failed the store and lost the email (inbox audit
+ * 2026-12-05, theme T01). Two bodies at 4 bytes a character stay under it. The
+ * HTML reader already reads no more than this (HTML_INPUT_MAX_CHARS). */
+export const INBOUND_BODY_MAX_CHARS = 200_000;
+
 /** Store one parsed inbound email: resolve the real sender, match-or-create the
  * thread, insert the message (deduped), and set the thread's initial status from
  * the mechanical gates. Automated/spam threads are pre-classified so the LLM
@@ -27,7 +34,7 @@ export async function ingestParsed(store: TenantStore, p: ParsedEmail, opts: { f
   let blocked = !!contact?.blocked_at;
 
   const matchedThreadId = await store.matchThread({
-    contactEmail: email, inReplyTo: p.inReplyTo, references: p.references, subjectNorm
+    messageId: p.messageId, contactEmail: email, inReplyTo: p.inReplyTo, references: p.references, subjectNorm
   });
   const isExistingThread = !!matchedThreadId;
 
@@ -81,7 +88,8 @@ export async function ingestParsed(store: TenantStore, p: ParsedEmail, opts: { f
 
   const messageRowId = await store.insertInboundMessage({
     threadId, messageId: p.messageId, inReplyTo: p.inReplyTo, references: p.references,
-    from: email, to: p.to[0] ?? null, subject: p.subject, bodyText, bodyHtml: p.html,
+    from: email, to: p.to[0] ?? null, subject: p.subject,
+    bodyText: bodyText.slice(0, INBOUND_BODY_MAX_CHARS), bodyHtml: p.html?.slice(0, INBOUND_BODY_MAX_CHARS) ?? null,
     headersJson: JSON.stringify(p.headers).slice(0, 8000), receivedAt: p.date,
     // A form post's DMARC result is the relay's, not the typed address's.
     dmarc: form ? null : auth.dmarc

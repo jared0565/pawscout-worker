@@ -4,6 +4,7 @@ import { deriveModels } from './llm-migrate';
 import { validateModelMenuPayload } from './validate';
 import { DEFAULT_INBOX, type InboxConfig } from './inbox/types';
 import type { ContactRow, ThreadRow, MessageRow, ThreadStatus, DraftRow, DraftStatus, DraftMeta, InvoiceRow, InvoiceLineItem, InvoiceStatus, ApplicantRow, PartnershipStage, ScreenVerdict, AttachmentRow } from './inbox/types';
+import { threadMatchRefs } from './inbox/gates';
 
 /** What an inbound message insert takes (insertInboundMessage / insertInboundMessageIfNew). */
 export interface InboundMessageInput {
@@ -2326,10 +2327,13 @@ export class TenantStore {
     return !!row;
   }
 
-  /** Find an existing thread for a reply: first by any referenced Message-ID,
-   * then by (contact + normalized subject). Returns the thread id or null. */
-  async matchThread(args: { contactEmail: string; inReplyTo: string | null; references: string[]; subjectNorm: string }): Promise<string | null> {
-    const refs = [args.inReplyTo, ...args.references].filter((r): r is string => !!r);
+  /** Find an existing thread for a reply: first by the message's own id (a
+   * redelivered or re-ingested copy), then by any referenced Message-ID, then by
+   * (contact + normalized subject). Returns the thread id or null. The ids are
+   * capped by threadMatchRefs so a long reply chain stays under D1's
+   * 100-parameter limit (inbox audit 2026-12-05, theme T01). */
+  async matchThread(args: { messageId?: string | null; contactEmail: string; inReplyTo: string | null; references: string[]; subjectNorm: string }): Promise<string | null> {
+    const refs = threadMatchRefs(args.messageId ?? null, args.inReplyTo, args.references);
     if (refs.length) {
       const ph = refs.map((_, i) => `?${i + 2}`).join(',');
       const row = await this.db

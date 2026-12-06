@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import PostalMime from 'postal-mime';
 import { parseInbound, extractContactForm, describeParts } from '../src/inbox/mime';
 import { parseAuthResults, isHardSpam } from '../src/inbox/gates';
 
@@ -133,6 +134,33 @@ describe('parseInbound', () => {
     const garbage = await parseInbound('}{ not an email at all \x00\x01');
     expect(garbage).toBeDefined();
     expect(Array.isArray(garbage.references)).toBe(true);
+  });
+
+  // Inbox audit 2026-12-05, theme T01: postal-mime hands back the raw header
+  // when it cannot read a Date, and toISOString() on it threw, which dropped
+  // the whole message to a blank record from nobody.
+  for (const badDate of ['Wed, 18 Jun 2026 25:61:00 +0000', 'sometime last week']) {
+    it(`keeps sender, subject and text when the Date header cannot be read ("${badDate}"), and uses the arrival time`, async () => {
+      const raw = [
+        'From: Jane <jane@example.com>', 'To: support@activepaw.co.uk', 'Subject: Bed sizing',
+        'Message-ID: <d1@example.com>', `Date: ${badDate}`, 'Content-Type: text/plain', '',
+        'Which bed fits a 20kg dog?'
+      ].join('\r\n');
+      const before = Date.now();
+      const p = await parseInbound(raw);
+      expect(p.from.email).toBe('jane@example.com');
+      expect(p.subject).toBe('Bed sizing');
+      expect(p.text).toContain('20kg');
+      expect(Date.parse(p.date)).toBeGreaterThanOrEqual(before - 1000);
+      expect(p.parseFailed).toBeUndefined();
+    });
+  }
+
+  it('marks the record when the parser itself fails, so the handler can keep the raw message', async () => {
+    const spy = vi.spyOn(PostalMime, 'parse').mockRejectedValueOnce(new Error('boom'));
+    try {
+      expect((await parseInbound(RAW)).parseFailed).toBe(true);
+    } finally { spy.mockRestore(); }
   });
 
   // aramid 2f32d185 (2026-10-07): the receiving server adds its

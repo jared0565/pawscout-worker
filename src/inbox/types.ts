@@ -68,6 +68,10 @@ export interface ParsedEmail {
   /** MIME parts carrying a file (spec 2026-11-14 inbox attachments, 5.1).
    * Optional so a ParsedEmail built by hand (tests, form relays) needs none. */
   attachments?: InboundAttachment[];
+  /** Set only when the parser itself failed: every other field is then a blank
+   * placeholder, so the email handler keeps the raw message instead of storing
+   * an empty record from nobody (inbox audit 2026-12-05, theme T01). */
+  parseFailed?: true;
 }
 
 /** One file part of an inbound email, as parsed. Everything here except the

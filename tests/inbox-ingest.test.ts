@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
-import { ingestParsed, processInbound } from '../src/inbox/ingest';
+import { ingestParsed, processInbound, INBOUND_BODY_MAX_CHARS } from '../src/inbox/ingest';
 import type { ParsedEmail, InboundAttachment } from '../src/inbox/types';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
@@ -54,6 +54,35 @@ describe('ingestParsed', () => {
     expect(got?.thread.status).toBe('closed');
     expect(got?.labels).toContain('automated');
     expect(got?.thread.classified_at).not.toBeNull(); // skips the LLM sweep
+  });
+
+  // Inbox audit 2026-12-05, theme T01: a message kept after a failed store is
+  // ingested again later, so a redelivery must land on its own thread even
+  // when it has no references and no subject to match on.
+  it('a redelivered message with no references and no subject joins its own thread', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const a = await ingestParsed(store, pe({ messageId: '<bare@x>', subject: '' }));
+    const b = await ingestParsed(store, pe({ messageId: '<bare@x>', subject: '' }));
+    expect(b.deduped).toBe(true);
+    expect(b.threadId).toBe(a.threadId);
+    expect(await store.listThreads(null, 10)).toHaveLength(1);
+  });
+
+  it('a reply carrying a long References chain still finds its thread', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const a = await ingestParsed(store, pe({ messageId: '<root@x>' }));
+    const refs = ['<root@x>', ...Array.from({ length: 150 }, (_, i) => `<r${i}@x>`)];
+    const reply = await ingestParsed(store, pe({ messageId: '<late@x>', inReplyTo: '<r149@x>', references: refs, subject: 'Re: a different subject' }));
+    expect(reply.threadId).toBe(a.threadId);
+  });
+
+  it('stores at most INBOUND_BODY_MAX_CHARS of the text and of the HTML', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const big = 'a'.repeat(INBOUND_BODY_MAX_CHARS + 5000);
+    const r = await ingestParsed(store, pe({ messageId: '<big@x>', text: big, html: `<p>${big}</p>` }));
+    const m = (await store.getThreadWithMessages(r.threadId))!.messages[0];
+    expect(m.body_text!.length).toBe(INBOUND_BODY_MAX_CHARS);
+    expect(m.body_html!.length).toBe(INBOUND_BODY_MAX_CHARS);
   });
 
   it('dedupes a re-delivered Message-ID and threads a reply', async () => {

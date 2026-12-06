@@ -14,6 +14,7 @@ import { ingestParsed } from './inbox/ingest';
 import { parseInbound, describeParts } from './inbox/mime';
 import { serveInboxFile, eraseOwedFiles } from './inbox/attachments';
 import { runInboxClassifySweep } from './inbox/sweep';
+import { keepUnstoredInbound, retryDeadLetteredInbound } from './inbox/dead-letter';
 import { beginAuth } from './auth/install';
 import { handleCallback } from './auth/callback';
 import { ensureInstalled } from './auth/ensure-installed';
@@ -2772,16 +2773,25 @@ app.post('/webhooks/resend', async (c) => {
 // --- W-INBOX: inbound email handler (Cloudflare Email Routing → Worker) ---
 // Reads the raw message, parses + stores it against the (first-party) active
 // shop. Classification runs later on the cron sweep, not here.
+// A message that cannot be stored is kept in the inbox files bucket and retried
+// by the 15-minute run (src/inbox/dead-letter.ts); one the parser cannot read is
+// held there and the owner is alerted. Before 2026-12-06 both were only logged,
+// so the email was lost (inbox audit 2026-12-05, theme T01).
 export async function handleInboundEmail(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext): Promise<void> {
+  let raw: ArrayBuffer | null = null;
   try {
     // Parsed once, before the shop check, so the part summary also reaches the
     // log on staging (no shop) - the only place a delivered MIME can be seen.
-    const raw = await new Response(message.raw).arrayBuffer();
+    raw = await new Response(message.raw).arrayBuffer();
     const parsed = await parseInbound(raw);
     if (parsed.attachments?.length) console.log(`inbound parts: ${describeParts(parsed)}`);
     const shops = await listActiveShops(env.DB);
     const shop = shops[0];
     if (!shop) { console.warn('inbound email: no active shop configured'); return; }
+    if (parsed.parseFailed) {
+      await keepUnstoredInbound(env, raw, 'parse', new Error('the message could not be parsed'), message.from ?? null);
+      return;
+    }
     const store = new TenantStore(env.DB, shop);
     const r = await ingestParsed(store, parsed, { files: env.INBOX_FILES });
     console.log(`inbound email stored: thread ${r.threadId}${r.deduped ? ' (dup)' : ''}`);
@@ -2792,6 +2802,7 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
     }
   } catch (e) {
     console.warn(`inbound email handler failed: ${(e as Error).message}`);
+    if (raw) await keepUnstoredInbound(env, raw, 'store', e, message.from ?? null);
   }
 }
 
@@ -2807,7 +2818,7 @@ const worker: ExportedHandler<Env> = {
     ctx.waitUntil(
       controller.cron === DAILY_CRON
         ? Promise.all([runDailyMaintenance(env), maybeAffiliatePayoutReminder(env)]).then(() => undefined)
-        : Promise.all([runOrderPipeline(env), runInboxClassifySweep(env), runMarketVisibilityReconcile(env), runProfitAgentSweep(env), runSyndicationSweep(env), runAffiliateScreenSweep(env), runScopeWatch(env), resumeDailyMaintenance(env)]).then(() => undefined)
+        : Promise.all([runOrderPipeline(env), retryDeadLetteredInbound(env), runInboxClassifySweep(env), runMarketVisibilityReconcile(env), runProfitAgentSweep(env), runSyndicationSweep(env), runAffiliateScreenSweep(env), runScopeWatch(env), resumeDailyMaintenance(env)]).then(() => undefined)
     );
   },
   email: (message, env, ctx) => handleInboundEmail(message, env, ctx)

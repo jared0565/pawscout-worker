@@ -94,7 +94,7 @@ export async function parseInbound(raw: ArrayBuffer | Uint8Array | string): Prom
       from: { email: fromAddr.toLowerCase(), name: email.from?.name || null },
       to: (email.to ?? []).map((a) => (a.address ?? '').toLowerCase()).filter(Boolean),
       subject: email.subject ?? '',
-      date: email.date ? new Date(email.date).toISOString() : new Date().toISOString(),
+      date: isoDateOrNow(email.date),
       text: textFromHtml ? htmlToEmailText(email.html!) : (email.text ?? '').trim(),
       html: email.html ?? null,
       ...(textFromHtml ? { textFromHtml: true } : {}),
@@ -114,9 +114,19 @@ export async function parseInbound(raw: ArrayBuffer | Uint8Array | string): Prom
       text: '',
       html: null,
       headers: {},
-      attachments: []
+      attachments: [],
+      parseFailed: true
     };
   }
+}
+
+/** The sender's Date header as ISO time, or the arrival time when there is none
+ * or it cannot be read. postal-mime hands back the raw header string when it
+ * cannot parse it, and toISOString() on that threw, which turned the whole
+ * email into a blank record (inbox audit 2026-12-05, theme T01). */
+function isoDateOrNow(date: string | undefined): string {
+  const t = date ? new Date(date).getTime() : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : new Date().toISOString();
 }
 
 /** If `p` is a Shopify contact-form notification, pull out the real visitor.
