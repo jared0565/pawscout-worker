@@ -168,6 +168,18 @@ describe('parseInbound', () => {
     expect(c.messageId).not.toBe(a.messageId);
   });
 
+  // Round 3: production passes an ArrayBuffer; the id must come from its bytes
+  // even if the parser has used the buffer first.
+  it('makes the id from the bytes when the message arrives as an ArrayBuffer', async () => {
+    const buf = (body: string) => new TextEncoder().encode(['From: Jane <jane@example.com>', 'To: support@activepaw.co.uk', 'Subject: Hi', 'Content-Type: text/plain', '', body].join('\r\n')).buffer as ArrayBuffer;
+    const a = await parseInbound(buf('one'));
+    const b = await parseInbound(buf('one'));
+    const c = await parseInbound(buf('two'));
+    expect(a.messageId).toMatch(/^<nomsgid-[0-9a-f]{32}@inbox\.activepaw\.invalid>$/);
+    expect(b.messageId).toBe(a.messageId);
+    expect(c.messageId).not.toBe(a.messageId);
+  });
+
   it('marks the record when the parser itself fails, so the handler can keep the raw message', async () => {
     const spy = vi.spyOn(PostalMime, 'parse').mockRejectedValueOnce(new Error('boom'));
     try {

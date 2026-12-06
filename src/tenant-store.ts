@@ -2437,13 +2437,29 @@ export class TenantStore {
     return { threadId: existing?.thread_id ?? threadId, messageRowId: null };
   }
 
-  /** The row id of a stored inbound message, by its Message-ID, or null. */
-  async inboundMessageRowId(messageId: string): Promise<string | null> {
-    const row = await this.db
-      .prepare(`SELECT id FROM inbox_messages WHERE shop = ?1 AND message_id = ?2 AND direction = 'inbound'`)
+  /** A stored inbound message, by its Message-ID: its row id, the thread that
+   *  holds it, its sender and when it was stored; or null. */
+  async storedInboundMessage(messageId: string): Promise<{ id: string; thread_id: string; from_addr: string | null; created_at: string } | null> {
+    return await this.db
+      .prepare(`SELECT id, thread_id, from_addr, created_at FROM inbox_messages WHERE shop = ?1 AND message_id = ?2 AND direction = 'inbound'`)
       .bind(this.shop, messageId)
-      .first<{ id: string }>();
-    return row?.id ?? null;
+      .first<{ id: string; thread_id: string; from_addr: string | null; created_at: string }>() ?? null;
+  }
+
+  /** Whether a retry may still reopen a thread for a message stored at
+   *  `storedAt`: only when the thread had an earlier inbound (it existed before
+   *  this message) and nothing has happened since: no reply of ours and no draft.
+   *  A retry can come hours later; if the owner or the sweep answered in between,
+   *  reopening would ask for a second answer (inbox audit 2026-12-05, T01). */
+  async replayMayReopen(threadId: string, rowId: string, storedAt: string): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT
+          EXISTS (SELECT 1 FROM inbox_messages WHERE shop = ?1 AND thread_id = ?2 AND direction = 'inbound' AND id != ?3 AND created_at <= ?4) AS earlier,
+          EXISTS (SELECT 1 FROM inbox_messages WHERE shop = ?1 AND thread_id = ?2 AND direction = 'outbound' AND created_at >= ?4) AS answered,
+          EXISTS (SELECT 1 FROM inbox_drafts WHERE shop = ?1 AND thread_id = ?2 AND created_at >= ?4) AS drafted`)
+      .bind(this.shop, threadId, rowId, storedAt)
+      .first<{ earlier: number; answered: number; drafted: number }>();
+    return !!row && row.earlier === 1 && row.answered === 0 && row.drafted === 0;
   }
 
   /** True when any file record (stored, refused or failed) exists for a message. */
@@ -2489,9 +2505,11 @@ export class TenantStore {
       .bind(this.shop, id).first<AttachmentRow>();
   }
 
+  /** Move a thread's last-message time forward, never back: a retried inbound
+   *  can be older than a reply we sent in between (inbox audit 2026-12-05, T01). */
   async touchThread(threadId: string, lastMessageAt: string): Promise<void> {
     await this.db
-      .prepare(`UPDATE inbox_threads SET last_message_at = ?3, updated_at = ?4 WHERE shop = ?1 AND id = ?2`)
+      .prepare(`UPDATE inbox_threads SET last_message_at = MAX(COALESCE(last_message_at, ?3), ?3), updated_at = ?4 WHERE shop = ?1 AND id = ?2`)
       .bind(this.shop, threadId, lastMessageAt, new Date().toISOString())
       .run();
   }

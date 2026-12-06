@@ -669,6 +669,56 @@ describe('ingest after a partial failure', () => {
     });
   }
 
+  // Round 3: a failure INSIDE the write transaction, not before it, proves the
+  // thread and its first message are written together.
+  it('a failure inside the write transaction leaves no empty thread behind', async () => {
+    await env.DB.prepare(`CREATE TRIGGER fail_inbound_insert BEFORE INSERT ON inbox_messages BEGIN SELECT RAISE(ABORT, 'simulated outage'); END`).run();
+    try {
+      await expect(ingestParsed(new TenantStore(env.DB, SHOP), pe({ messageId: '<p9@x>', subject: '' }))).rejects.toThrow();
+    } finally {
+      await env.DB.prepare('DROP TRIGGER IF EXISTS fail_inbound_insert').run();
+    }
+    expect(await new TenantStore(env.DB, SHOP).listThreads(null, 10)).toHaveLength(0);
+  });
+
+  // Round 3 (review of round 2): a retry can come hours later. If the owner or
+  // the sweep answered in between, the retry must not reopen the thread, retire
+  // a newer draft, or move the thread's time backwards.
+  it('a retry does not reopen a thread answered since the message was stored', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const a = await ingestParsed(store, pe({ messageId: '<r1@x>' }));
+    await store.setThreadStatus(a.threadId, 'awaiting_customer');
+    const reply = pe({ messageId: '<r2@x>', inReplyTo: '<r1@x>', references: ['<r1@x>'], text: 'Still waiting, where is it?' });
+    await expect(ingestParsed(new TenantStore(failing(env.DB, /SET status = 'needs_reply'/i), SHOP), reply)).rejects.toThrow();
+    await store.insertOutboundMessage({ threadId: a.threadId, messageId: '<o9@activepaw.co.uk>', from: 'support@activepaw.co.uk', to: 'jane@x.com', subject: 'Re', bodyText: 'It ships today.', bodyHtml: '', sentAt: new Date().toISOString() });
+    await store.setThreadStatus(a.threadId, 'awaiting_customer');
+    const before = (await store.getThreadWithMessages(a.threadId))!.thread.last_message_at;
+    await ingestParsed(store, reply, { recovering: true });
+    const after = (await store.getThreadWithMessages(a.threadId))!.thread;
+    expect(after.status).toBe('awaiting_customer');
+    expect(after.last_message_at).toBe(before);
+  });
+
+  it('a retry does not retire a draft written for the message after it was stored', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const a = await ingestParsed(store, pe({ messageId: '<r3@x>' }));
+    await store.setThreadStatus(a.threadId, 'awaiting_customer');
+    const reply = pe({ messageId: '<r4@x>', inReplyTo: '<r3@x>', references: ['<r3@x>'], text: 'Can I change the colour?' });
+    await expect(ingestParsed(new TenantStore(failing(env.DB, /SET status = 'needs_reply'/i), SHOP), reply)).rejects.toThrow();
+    await store.setThreadStatus(a.threadId, 'needs_reply');
+    const did = await store.insertDraft({ threadId: a.threadId, bodyText: 'Yes, we can change it.', bodyHtml: '<p>Yes, we can change it.</p>', confidence: 90, quotesPriceOrder: false, holdReasons: [], model: 'm', status: 'pending' });
+    await ingestParsed(store, reply, { recovering: true });
+    expect((await store.getPendingDraft(a.threadId))?.id).toBe(did);
+  });
+
+  it('a retried email sharing a stored Message-ID from another sender changes nothing on that thread', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const b = await ingestParsed(store, pe({ messageId: '<shared@x>', from: { email: 'bob@y.com', name: 'Bob' }, subject: 'Order' }));
+    await store.setThreadStatus(b.threadId, 'awaiting_customer');
+    await ingestParsed(store, pe({ messageId: '<shared@x>', subject: 'Something else', text: 'A different email' }), { recovering: true });
+    expect((await store.getThreadWithMessages(b.threadId))?.thread.status).toBe('awaiting_customer');
+  });
+
   it('a failed message insert leaves no empty thread behind', async () => {
     const broken = new TenantStore(failing(env.DB, /INSERT INTO inbox_messages/i), SHOP);
     await expect(ingestParsed(broken, pe({ messageId: '<p1@x>', subject: '' }))).rejects.toThrow();

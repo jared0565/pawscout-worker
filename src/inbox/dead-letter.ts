@@ -8,10 +8,13 @@
 //     again (deleting it once stored), so a passing database error heals itself.
 //     The retry runs ingest in recovering mode, which finishes a store that had
 //     failed part-way (see ingestParsed);
-//   - a message still waiting after DEAD_LETTER_HOLD_AFTER_MS, or one the parser
-//     could not read at all, moves to the HELD folder and the owner is alerted
-//     once. Age decides, not a counter, so a message that crashes the run before
-//     its failure can be counted still stops being retried;
+//   - a message whose try fails after DEAD_LETTER_HOLD_AFTER_MS, one still
+//     waiting after DEAD_LETTER_STOP_TRYING_MS (held without another try), or
+//     one the parser could not read at all, moves to the HELD folder and the
+//     owner is alerted once. Age decides, not a counter, so a message that
+//     crashes the run before its failure can be recorded still stops being
+//     retried, and an outage longer than the hold time still gets every message
+//     one try before it is held;
 //   - held mail is deleted after DEAD_LETTER_KEEP_HELD_MS. It is not covered by a
 //     contact erasure (its keys carry no contact), so it must not live for ever.
 // Only failed mail is kept: a stored email leaves nothing here.
@@ -23,8 +26,10 @@ import { ingestParsed } from './ingest';
 
 export const DEAD_LETTER_RETRY_PREFIX = 'inbox-dead-letter/retry/';
 export const DEAD_LETTER_HELD_PREFIX = 'inbox-dead-letter/held/';
-/** A kept message still not stored after this long is held for the owner. */
+/** A kept message whose try fails after this long is held for the owner. */
 export const DEAD_LETTER_HOLD_AFTER_MS = 2 * 60 * 60 * 1000;
+/** A kept message still waiting after this long is held without another try. */
+export const DEAD_LETTER_STOP_TRYING_MS = 4 * 60 * 60 * 1000;
 /** Held mail is deleted after this long. */
 export const DEAD_LETTER_KEEP_HELD_MS = 30 * 24 * 60 * 60 * 1000;
 /** Kept messages looked at per 15-minute run, and the most bytes re-parsed in
@@ -80,7 +85,10 @@ export async function retryDeadLetteredInbound(env: Env, now: number = Date.now(
     for (const o of held.objects) {
       if (now - o.uploaded.getTime() > DEAD_LETTER_KEEP_HELD_MS) await bucket.delete(o.key);
     }
-
+  } catch (e) {
+    console.warn(`held inbound email cleanup failed: ${errorText(e)}`);
+  }
+  try {
     const listed = await bucket.list({ prefix: DEAD_LETTER_RETRY_PREFIX, limit: RETRY_LIST_LIMIT });
     if (!listed.objects.length) return;
     const shop = (await listActiveShops(env.DB))[0];
@@ -94,12 +102,19 @@ export async function retryDeadLetteredInbound(env: Env, now: number = Date.now(
       if (!obj) continue;
       const raw = await obj.arrayBuffer();
       const meta = obj.customMetadata ?? {};
-      if (now - listedObj.uploaded.getTime() > DEAD_LETTER_HOLD_AFTER_MS) {
-        const heldKey = keyFor(DEAD_LETTER_HELD_PREFIX);
+      const age = now - listedObj.uploaded.getTime();
+      // Held by its own name, so a hold repeated after a failed delete overwrites
+      // the same copy and does not alert twice.
+      const hold = async (why: string) => {
+        const heldKey = DEAD_LETTER_HELD_PREFIX + listedObj.key.slice(DEAD_LETTER_RETRY_PREFIX.length);
+        const already = await bucket.head(heldKey);
         await bucket.put(heldKey, raw, { customMetadata: meta });
         await bucket.delete(listedObj.key);
-        console.warn(`inbound email held at ${heldKey}: still not stored after ${Math.round(DEAD_LETTER_HOLD_AFTER_MS / 60_000)} minutes`);
-        await tellOwnerHeld(env, heldKey, `it still could not be stored after ${Math.round(DEAD_LETTER_HOLD_AFTER_MS / 3_600_000)} hours of retries (last error: ${meta.error || 'unknown'})`, meta.from || null);
+        console.warn(`inbound email held at ${heldKey}: ${why}`);
+        if (!already) await tellOwnerHeld(env, heldKey, why, meta.from || null);
+      };
+      if (age > DEAD_LETTER_STOP_TRYING_MS) {
+        await hold(`it was still not stored after ${Math.round(DEAD_LETTER_STOP_TRYING_MS / 3_600_000)} hours of retries (last error: ${meta.error || 'unknown'})`);
         continue;
       }
       try {
@@ -109,7 +124,11 @@ export async function retryDeadLetteredInbound(env: Env, now: number = Date.now(
         await bucket.delete(listedObj.key);
         console.log(`inbound email re-ingested from ${listedObj.key}`);
       } catch (e) {
-        console.warn(`inbound email retry failed for ${listedObj.key}, kept for the next run: ${errorText(e)}`);
+        if (age > DEAD_LETTER_HOLD_AFTER_MS) {
+          await hold(`it could not be stored completely after ${Math.round(DEAD_LETTER_HOLD_AFTER_MS / 3_600_000)} hours of retries (${errorText(e)})`);
+        } else {
+          console.warn(`inbound email retry failed for ${listedObj.key}, kept for the next run: ${errorText(e)}`);
+        }
       }
     }
   } catch (e) {

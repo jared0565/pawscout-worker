@@ -46,7 +46,13 @@ export async function ingestParsed(store: TenantStore, p: ParsedEmail, opts: { f
   const contact = await store.getContactByEmail(email);
   let blocked = !!contact?.blocked_at;
 
-  const matchedThreadId = await store.matchThread({
+  // A retry of a message an earlier attempt already stored (it failed after the
+  // insert) finishes on the thread that holds it, and only when the stored copy
+  // is from the same sender: a different email reusing a Message-ID is a plain
+  // duplicate, never a replay (inbox audit 2026-12-05, theme T01).
+  const stored = opts.recovering && p.messageId ? await store.storedInboundMessage(p.messageId) : null;
+  const replayOf = stored && stored.from_addr === email ? stored : null;
+  const matchedThreadId = replayOf ? replayOf.thread_id : await store.matchThread({
     messageId: p.messageId, contactEmail: email, inReplyTo: p.inReplyTo, references: p.references, subjectNorm
   });
   const isExistingThread = !!matchedThreadId;
@@ -91,7 +97,10 @@ export async function ingestParsed(store: TenantStore, p: ParsedEmail, opts: { f
 
   let threadId: string;
   let messageRowId: string | null;
-  if (!matchedThreadId) {
+  if (replayOf) {
+    threadId = replayOf.thread_id;
+    messageRowId = replayOf.id;
+  } else if (!matchedThreadId) {
     // One D1 transaction for the new thread and its first message: a failed
     // insert used to leave an empty thread that the classify sweep could never
     // finish (inbox audit 2026-12-05, theme T01). Automated/spam never enter the
@@ -114,14 +123,8 @@ export async function ingestParsed(store: TenantStore, p: ParsedEmail, opts: { f
     threadId = matchedThreadId;
     messageRowId = await store.insertInboundMessage({ threadId, ...message });
   }
-  const inserted = messageRowId !== null;
-  // A retry of a message stored by an earlier attempt that then failed: finish
-  // what that attempt could not (see the function comment).
-  let replay = false;
-  if (!inserted && opts.recovering && p.messageId) {
-    messageRowId = await store.inboundMessageRowId(p.messageId);
-    replay = messageRowId !== null;
-  }
+  const replay = !!replayOf;
+  const inserted = !replay && messageRowId !== null;
   // Whether this thread ends as spam after the rules below; a spam thread keeps
   // no files (design 5.2).
   let endedSpam = spam;
@@ -177,7 +180,10 @@ export async function ingestParsed(store: TenantStore, p: ParsedEmail, opts: { f
       // Only reopen conversations we'd engage with; never resurrect spam/closed/converted.
       const existing = await store.getThreadWithMessages(threadId);
       const st = existing?.thread.status;
-      if (st === 'awaiting_customer' || st === 'needs_reply') {
+      // A replay reopens only when nothing has happened since the message was
+      // stored: no reply of ours, no draft, and the thread existed before it.
+      const mayReopen = !replayOf || await store.replayMayReopen(threadId, replayOf.id, replayOf.created_at);
+      if ((st === 'awaiting_customer' || st === 'needs_reply') && mayReopen) {
         await store.supersedePendingDrafts(threadId);
         await store.reopenThread(threadId); // → needs_reply (classified_at kept; category persists)
       }
