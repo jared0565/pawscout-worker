@@ -418,6 +418,36 @@ describe('closed threads (owner decision 2026-09-27)', () => {
     expect(calls.length).toBe(before); // read_at now covers the last inbound
   });
 
+  // Owner decision 2026-12-06 (inbox audit, theme T04): a converted (paid)
+  // thread follows the closed-thread rule. Its new mail used to reach no queue.
+  it('reopens a converted thread when the customer asks a real question', async () => {
+    const { s, tid } = await seed({ email: 'c@x.com', name: 'Cara', category: 'shipping-returns', inbound: ['Do you have the bed in grey?', 'Paid, thank you. When will it ship?'], outboundAfterFirst: 'Yes, here is your invoice.', status: 'converted' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: ['When will it ship?'], offered: '', alreadyAnswered: [], replyNeeded: true },
+      { customerAsks: ['when will it ship'], bodyText: 'Thank you for your order. Orders are processed within 24 hours, and we will email you tracking as soon as it ships.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('needs_reply');
+    expect(await s.getPendingDraft(tid)).not.toBeNull();
+  });
+
+  it('leaves a converted thread converted when the customer only says thanks', async () => {
+    const { s, tid } = await seed({ email: 'c@x.com', name: 'Cara', category: 'shipping-returns', inbound: ['Do you have the bed in grey?', 'Paid, thanks so much!'], outboundAfterFirst: 'Yes, here is your invoice.', status: 'converted' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: [], offered: '', alreadyAnswered: [], replyNeeded: false });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('converted');
+  });
+
+  // The reader read the whole thread; the one-message reclassifier must not
+  // overrule it on the next sweep (verified in the audit: a reopened customer
+  // was filed as spam 15 minutes later).
+  it('a thread the reader reopened is not re-judged on its latest message alone', async () => {
+    const { s, tid } = await seed({ email: 'm@x.com', name: 'Mark', category: 'shipping-returns', inbound: ['Am I speaking to the owner?', 'Do you ship internationally?'], outboundAfterFirst: 'Hello, I am part of the team.', status: 'closed' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: ['Do you ship internationally?'], offered: '', alreadyAnswered: [], replyNeeded: true },
+      { customerAsks: ['ship internationally'], bodyText: 'Yes, we ship internationally to most countries, and the delivery cost is shown at checkout before payment.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('needs_reply');
+    expect((await s.reclassifyCandidates()).map((t) => t.id)).not.toContain(tid);
+  });
+
   it('never touches automated or spam threads', async () => {
     const { s } = await seed({ email: 'n@x.com', name: 'N', category: 'automated', inbound: ['receipt', 'receipt 2'], outboundAfterFirst: 'x', status: 'closed' });
     expect(await s.closedReopenCandidates()).toEqual([]);

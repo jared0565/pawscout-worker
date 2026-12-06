@@ -152,8 +152,11 @@ async function reclassifyOne(env: Env, store: TenantStore, cfg: TenantConfig, sh
   if (d.alert) await maybeAlertOwner(env, cfg, shop, thread, c.summary, d.primaryCategory, fetchImpl);
 }
 
-/** Read a closed thread that has a new message; reopen it only when a customer
- *  asks something still unanswered. A failed reading leaves it for the next run. */
+/** Read a closed or converted thread that has a new message; reopen it only
+ *  when a customer asks something still unanswered (owner decisions 2026-09-27
+ *  and 2026-12-06). A failed reading leaves it for the next run. A pending draft
+ *  from before the thread was closed answers an older question, so it is
+ *  retired and the drafting pass writes a fresh one. */
 async function reopenCheckOne(env: Env, store: TenantStore, cfg: TenantConfig, thread: ThreadRow, fetchImpl: typeof fetch): Promise<void> {
   const got = await store.getThreadWithMessages(thread.id);
   if (!got) return;
@@ -163,7 +166,10 @@ async function reopenCheckOne(env: Env, store: TenantStore, cfg: TenantConfig, t
   }).catch(() => null);
   if (!reading) return;
   await store.saveThreadReading(thread.id, JSON.stringify(reading));
-  if (reading.senderRole === 'customer' && reading.openAsks.length > 0) await store.reopenThread(thread.id);
+  if (reading.senderRole === 'customer' && reading.openAsks.length > 0) {
+    await store.supersedePendingDrafts(thread.id);
+    await store.reopenThreadAfterReading(thread.id);
+  }
 }
 
 /**

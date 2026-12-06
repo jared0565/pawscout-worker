@@ -64,11 +64,15 @@ export async function classifyEmail(
       if (!Number.isFinite(intentScore) || intentScore < 0 || intentScore > 100) return null;
       if (typeof o.category !== 'string' || !LABEL_SET.has(o.category)) return null;
       if (typeof o.summary !== 'string' || !o.summary.trim()) return null;
+      // A missing or non-boolean isHuman used to read as false, which files the
+      // thread as spam, final and unreviewed. It is a failed answer instead, so
+      // the next tier is tried (inbox audit 2026-12-05, theme T04).
+      if (typeof o.isHuman !== 'boolean') return null;
       const labels = Array.isArray(o.labels)
         ? [...new Set(o.labels.filter((l): l is InboxLabel => typeof l === 'string' && LABEL_SET.has(l)))].slice(0, 3)
         : [];
       return {
-        isHuman: o.isHuman === true,
+        isHuman: o.isHuman,
         category: o.category as InboxLabel,
         intentScore: Math.round(intentScore),
         summary: o.summary.trim().slice(0, 200),
