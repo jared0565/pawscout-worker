@@ -2779,6 +2779,7 @@ app.post('/webhooks/resend', async (c) => {
 // so the email was lost (inbox audit 2026-12-05, theme T01).
 export async function handleInboundEmail(message: ForwardableEmailMessage, env: Env, _ctx: ExecutionContext): Promise<void> {
   let raw: ArrayBuffer | null = null;
+  let shop: string | null = null;
   try {
     // Parsed once, before the shop check, so the part summary also reaches the
     // log on staging (no shop) - the only place a delivered MIME can be seen.
@@ -2786,10 +2787,10 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
     const parsed = await parseInbound(raw);
     if (parsed.attachments?.length) console.log(`inbound parts: ${describeParts(parsed)}`);
     const shops = await listActiveShops(env.DB);
-    const shop = shops[0];
+    shop = shops[0] ?? null;
     if (!shop) { console.warn('inbound email: no active shop configured'); return; }
     if (parsed.parseFailed) {
-      const kept = await keepUnstoredInbound(env, raw, 'parse', new Error('the message could not be parsed'), message.from ?? null);
+      const kept = await keepUnstoredInbound(env, raw, 'parse', new Error('the message could not be parsed'), message.from ?? null, shop);
       if (!kept) bounceUnkept(message);
       return;
     }
@@ -2803,7 +2804,7 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
     }
   } catch (e) {
     console.warn(`inbound email handler failed: ${(e as Error).message}`);
-    const kept = raw ? await keepUnstoredInbound(env, raw, 'store', e, message.from ?? null) : null;
+    const kept = raw ? await keepUnstoredInbound(env, raw, 'store', e, message.from ?? null, shop) : null;
     if (!kept) bounceUnkept(message);
   }
 }
