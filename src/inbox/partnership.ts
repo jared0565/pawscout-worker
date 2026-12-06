@@ -2,7 +2,7 @@ import type { AffiliateMode, ScreenFacts, ScreenVerdict, ThreadRow, MessageRow, 
 import { applySalutation, renderReplyHtml, applyFooter, draftReply, buildDraftTranscript, openInboundTexts, greetingName } from './draft';
 import { threadFilesFor } from './attachments';
 import { stripQuotedReply } from './quote';
-import { outboundBodies, repeatsPriorOutbound } from './repeat';
+import { outboundBodies, repeatsPriorOutbound, looksLikeCustomerMessage } from './repeat';
 import type { CategoryAgent, Grounding } from './agents/types';
 import type { TenantStore } from '../tenant-store';
 import { COMMISSION_CLEARANCE_DAYS, type Env, type TenantConfig } from '../types';
@@ -1096,7 +1096,21 @@ export async function maybePartnershipDraft(
   // A bump never earns a fresh introduction (design 2026-11-19, 1d): with no
   // applicant, composeDraftForThread's contentless gate decides.
   if (!applicant && opts.contentless) return null;
-  if (!applicant && !servicePitch && !volumePitchNow && !accessRequestNow
+  // Shoppers stay out of the regex on-ramps (inbox audit 2026-12-05, theme T19):
+  // a sale percentage, a refund "compensation" or "the store login" tripped them
+  // and pulled a customer into the funnel with a permanent applicant record. The
+  // thread reader read the whole thread, so its verdict decides: a customer
+  // stands the on-ramps down, and any other role keeps them, even when a pitch
+  // mentions a refund or an order. Only when the reading failed does the text's
+  // own order-or-refund wording (looksLikeCustomerMessage) decide. The detectors
+  // themselves are unchanged: narrowing them lost real pitches (review of the
+  // first cut, 2026-12-06), and the thread's category is not used because it can
+  // still be the opening message's. isPartnershipLane (sales@, the Reason
+  // dropdown, an affiliate ask in the sender's own words) is unchanged: sales@
+  // stays in the partnership lane by owner decision 2026-10-08.
+  const customerShaped = reading ? reading.senderRole === 'customer' : looksLikeCustomerMessage(latestNewText);
+  const pitchOnRamp = !customerShaped && (servicePitch || volumePitchNow || accessRequestNow);
+  if (!applicant && !pitchOnRamp
       && !isPartnershipLane({ inboundToAddrs, declaredIntent, primaryCategory: thread.primary_category, inboundTexts: openInboundTexts(got.messages) })) return null;
 
   const contact = await store.getContactByEmail(thread.contact_email);

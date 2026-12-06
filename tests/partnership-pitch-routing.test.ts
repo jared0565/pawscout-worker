@@ -427,6 +427,41 @@ describe('pitch on-ramp (contact@ + category other, after a bait opener)', () =>
     expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch)).toBeNull();
   });
 
+  // Inbox audit 2026-12-05, theme T19: shoppers were pulled into the funnel
+  // (a "partnering" reply and a permanent applicant record) by ordinary words
+  // that trip the pitch detectors. The thread reader runs first in the sweep;
+  // its "customer" verdict now stands the regex on-ramps down.
+  const reader = (senderRole: string) => ({ senderRole, openAsks: ['q'], offered: '', alreadyAnswered: [], replyNeeded: true, supplier: null, productQuery: null, senderName: null }) as unknown as ThreadReading;
+  for (const [label, text] of [
+    ['a sale percentage', 'What percentage is the sale? I saw 20% off the large bed.'],
+    ['compensation for a damaged item', 'My bowl came cracked. I would accept 30% compensation.'],
+    ['the store login page', 'I cannot get into the store login page.'],
+    ['cash back on a monthly order', 'Can you pay me 10% back if I order 50 units monthly?'],
+  ] as const) {
+    it(`a shopper asking about ${label}, read as a customer, never enters the funnel`, async () => {
+      const { s, tid } = await seedBaitOpener(`sh-${label.length}.myshopify.com`, 'Do you ship to the UK?', text);
+      const got = (await s.getThreadWithMessages(tid))!;
+      expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch, undefined, reader('customer'))).toBeNull();
+      expect(await s.getApplicantByThread(tid)).toBeNull();
+    });
+  }
+
+  it('with no reading, order or refund wording keeps a shopper out', async () => {
+    const { s, tid } = await seedBaitOpener('nr1.myshopify.com', 'Do you ship to the UK?', 'My order came cracked. I would accept 30% compensation.');
+    const got = (await s.getThreadWithMessages(tid))!;
+    expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch)).toBeNull();
+    expect(await s.getApplicantByThread(tid)).toBeNull();
+  });
+
+  // Review of the first cut: a pitch that mentions a refund or an order is still
+  // a pitch when the reader says so.
+  it('a pitch the reader calls a marketer still routes, even when it mentions a refund', async () => {
+    const { s, tid } = await seedBaitOpener('mk1.myshopify.com', 'Do you ship to the UK?', 'I will generate 40 orders a week for 5% commission. If I do not deliver, you get a full refund.');
+    const got = (await s.getThreadWithMessages(tid))!;
+    expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch, undefined, reader('marketer'))).not.toBeNull();
+    expect(await s.getApplicantByThread(tid)).not.toBeNull();
+  });
+
   it('an existing applicant keeps the thread in the funnel even when classified other', async () => {
     const { s, tid } = await seedBaitOpener('app.myshopify.com', 'Do you ship to the UK?', 'Here are my answers to your questions.');
     await s.upsertApplicant({ threadId: tid, contactEmail: 'p@x.com', stage: 'passed_to_form' });
