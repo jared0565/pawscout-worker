@@ -7,7 +7,7 @@
 // is a word too: "#1043" answers our own "could you share your order number?"
 // (final review, 2026-11-20). A message that carries a file, or whose HTML
 // shows an inline image, is always content, whatever its text.
-import { stripQuotedReply } from './quote';
+import { findQuoteAttribution, stripQuotedReply } from './quote';
 import { normalizeSubject } from './gates';
 import { HTML_INPUT_MAX_CHARS } from './html-text';
 
@@ -27,21 +27,19 @@ export function hasNoNewWords(ownText: string): boolean {
   return words.every((w) => FILLER.has(w));
 }
 
-// The same Gmail / Apple Mail attribution stripQuotedReply cuts at.
-const GMAIL_ATTRIBUTION = /(?:^|\n)\s*On\s[\s\S]{0,300}?\bwrote:\s*(?:\n|$)/i;
-
 /** The sender's own text, for this check only. stripQuotedReply cuts at a
  * Gmail attribution and drops everything after it, so an answer written BELOW
  * the quote ("Large please") or between quoted lines would read as no words.
  * Gmail prefixes every quoted line with ">", so the unprefixed lines after the
- * attribution are the sender's. Only for that attribution: an Outlook quote is
+ * attribution are the sender's. Only for that attribution (the same one
+ * stripQuotedReply cuts at, from findQuoteAttribution): an Outlook quote is
  * unprefixed, and its lines must not count as theirs. */
 function ownText(body: string): string {
   const head = stripQuotedReply(body);
   const t = body.replace(/\r\n/g, '\n');
-  const m = t.match(GMAIL_ATTRIBUTION);
-  if (!m || m.index === undefined) return head;
-  const below = t.slice(m.index + m[0].length).split('\n').filter((line) => !/^\s*>/.test(line)).join('\n');
+  const a = findQuoteAttribution(t);
+  if (!a) return head;
+  const below = t.slice(a.end).split('\n').filter((line) => !/^\s*>/.test(line)).join('\n');
   return `${head}\n${below}`;
 }
 

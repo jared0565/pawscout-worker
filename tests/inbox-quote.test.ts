@@ -55,6 +55,45 @@ describe('stripQuotedReply', () => {
   });
 });
 
+// Inbox audit 2026-12-05, theme T02: the attribution pattern used to start at
+// the FIRST line beginning "On" that could reach "wrote:" within 300
+// characters, so a customer's own sentence ("On Monday you told me...") was
+// cut away as if it were the quote. The attribution is now found from its
+// "wrote:" line and must hold a date or an address.
+describe('stripQuotedReply keeps a customer line that starts with "On"', () => {
+  const gmail = 'On Tue, 1 Dec 2026 at 09:12, Active Paw <support@activepaw.co.uk> wrote:\n> Thanks for your message.\n> The parcel left on Monday.';
+
+  it('keeps a sentence starting "On" above the attribution', () => {
+    const body = `Hi,\nOn Monday you told me it would ship this week. It still has not arrived. Can I get a refund?\n\n${gmail}`;
+    expect(stripQuotedReply(body)).toBe('Hi,\nOn Monday you told me it would ship this week. It still has not arrived. Can I get a refund?');
+  });
+
+  it('keeps a lower-case "on" line (a hard-wrapped plain-text reply)', () => {
+    const body = `Thanks.\n\non another note, do you have the large size in blue?\n\n${gmail}`;
+    expect(stripQuotedReply(body)).toBe('Thanks.\n\non another note, do you have the large size in blue?');
+  });
+
+  it('keeps a message whose first line starts with "On"', () => {
+    const body = `On the tracking page it says delivered but I have nothing. Please help.\n\n${gmail}`;
+    expect(stripQuotedReply(body)).toBe('On the tracking page it says delivered but I have nothing. Please help.');
+  });
+
+  it('keeps a sentence ending in "wrote:" that has no date or address', () => {
+    const body = 'On reflection, this is what I wrote:\nthe large bed, not the small one.';
+    expect(stripQuotedReply(body)).toBe(body);
+  });
+
+  it('still cuts an attribution wrapped over two lines', () => {
+    const body = 'Yes please, the large one.\n\nOn Tue, Jun 23, 2026 at 3:09 AM Active Paw <\ncontact@activepaw.co.uk> wrote:\n> Which size would you like?';
+    expect(stripQuotedReply(body)).toBe('Yes please, the large one.');
+  });
+
+  it('still cuts an Apple Mail attribution', () => {
+    const body = 'Grey please.\n\nOn 1 Dec 2026, at 09:12, Active Paw <support@activepaw.co.uk> wrote:\n\n> Which colour would you like?';
+    expect(stripQuotedReply(body)).toBe('Grey please.');
+  });
+});
+
 // Rose thread (2026-09-05): Gmail put a bare "-- " signature delimiter between
 // her pasted product link and her actual question. Every draft skipped the
 // question: a model reads what follows "-- " as a signature block. The

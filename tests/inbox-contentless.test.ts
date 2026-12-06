@@ -32,6 +32,10 @@ describe('openBatchHasNoNewWords', () => {
     expect(openBatchHasNoNewWords([inb('Do you have the bed in grey?'), out('Which size would you like?'), inb(`${attribution}\n> Which size would you like?\nLarge please`)], 'Bed')).toBe(false));
   it('an answer written between quoted lines, under a bare greeting, is content', () =>
     expect(openBatchHasNoNewWords([inb('Do you have the bed in grey?'), out('Which size would you like?'), inb(`Hi\n\n${attribution}\n> Which size would you like?\nLarge please, and in grey\n> Thanks`)], 'Bed')).toBe(false));
+  // Inbox audit 2026-12-05, theme T02: a customer line starting "On" was read
+  // as the attribution, so the batch looked wordless and was parked.
+  it('a question on a line starting "On", under a bare greeting, is content', () =>
+    expect(openBatchHasNoNewWords([inb('Where is my parcel?'), out('It left on Monday.'), inb(`Hi\nOn Monday you said it would ship. Where is it?\n\n${attribution}\n> It left on Monday.`)], 'Parcel')).toBe(false));
   it('an Outlook-style quote below a bare greeting is still a bump', () =>
     expect(openBatchHasNoNewWords([inb('Do you ship to Ireland?'), out('Yes, we do.'), inb('Hi\n\nFrom: Active Paw <support@activepaw.co.uk>\nSent: Friday, September 25, 2026 12:34 PM\nTo: Sam\nSubject: Re: Shipping\n\nYes, we do.')], 'Shipping')).toBe(true));
   // Final review, Important 3: a small pasted photo leaves no attachment row
