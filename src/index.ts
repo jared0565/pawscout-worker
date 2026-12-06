@@ -2789,7 +2789,8 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
     const shop = shops[0];
     if (!shop) { console.warn('inbound email: no active shop configured'); return; }
     if (parsed.parseFailed) {
-      await keepUnstoredInbound(env, raw, 'parse', new Error('the message could not be parsed'), message.from ?? null);
+      const kept = await keepUnstoredInbound(env, raw, 'parse', new Error('the message could not be parsed'), message.from ?? null);
+      if (!kept) bounceUnkept(message);
       return;
     }
     const store = new TenantStore(env.DB, shop);
@@ -2802,7 +2803,19 @@ export async function handleInboundEmail(message: ForwardableEmailMessage, env: 
     }
   } catch (e) {
     console.warn(`inbound email handler failed: ${(e as Error).message}`);
-    if (raw) await keepUnstoredInbound(env, raw, 'store', e, message.from ?? null);
+    const kept = raw ? await keepUnstoredInbound(env, raw, 'store', e, message.from ?? null) : null;
+    if (!kept) bounceUnkept(message);
+  }
+}
+
+/** When an email could be neither stored nor kept, refuse it so the sender's
+ * server returns it to them: a bounce they can act on beats a silent loss. Only
+ * then: a message that was kept is retried and must not also bounce. */
+function bounceUnkept(message: ForwardableEmailMessage): void {
+  try {
+    message.setReject('We could not accept your message right now. Please try again later or email contact@activepaw.co.uk.');
+  } catch (e) {
+    console.warn(`inbound email could not be rejected either: ${(e as Error).message}`);
   }
 }
 

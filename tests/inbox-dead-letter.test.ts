@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
 import {
-  retryDeadLetteredInbound, DEAD_LETTER_RETRY_PREFIX, DEAD_LETTER_HELD_PREFIX, DEAD_LETTER_MAX_ATTEMPTS
+  retryDeadLetteredInbound, DEAD_LETTER_RETRY_PREFIX, DEAD_LETTER_HELD_PREFIX, DEAD_LETTER_HOLD_AFTER_MS, DEAD_LETTER_KEEP_HELD_MS
 } from '../src/inbox/dead-letter';
 import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
 import { DEFAULT_INBOX } from '../src/inbox/types';
@@ -60,22 +60,34 @@ describe('retryDeadLetteredInbound', () => {
     expect(await keys(DEAD_LETTER_RETRY_PREFIX)).toHaveLength(0);
   });
 
-  it('counts a failed attempt and keeps the message for the next run', async () => {
+  it('keeps a message whose retry failed for the next run', async () => {
     await seedShop();
     await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { attempts: '1' } });
     await retryDeadLetteredInbound({ ...env, DB: failingInsertDb(env.DB) } as any);
-    const obj = await env.INBOX_FILES!.head(`${DEAD_LETTER_RETRY_PREFIX}one.eml`);
-    expect(obj?.customMetadata?.attempts).toBe('2');
+    expect(await keys(DEAD_LETTER_RETRY_PREFIX)).toEqual([`${DEAD_LETTER_RETRY_PREFIX}one.eml`]);
+    expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(0);
   });
 
-  it('moves a message to the held folder after its last allowed attempt', async () => {
-    await seedShop();
-    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { attempts: String(DEAD_LETTER_MAX_ATTEMPTS - 1) } });
-    await retryDeadLetteredInbound({ ...env, DB: failingInsertDb(env.DB) } as any);
+  // Round 2: decided by age, not by a counter, so a message that crashes the run
+  // before its failure can be counted still stops being retried.
+  it('holds a message kept longer than DEAD_LETTER_HOLD_AFTER_MS, without trying it again', async () => {
+    const store = await seedShop();
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { attempts: '1' } });
+    await retryDeadLetteredInbound(env as any, Date.now() + DEAD_LETTER_HOLD_AFTER_MS + 60_000);
+    expect(await store.listThreads(null, 10)).toHaveLength(0);
     expect(await keys(DEAD_LETTER_RETRY_PREFIX)).toHaveLength(0);
     const held = await keys(DEAD_LETTER_HELD_PREFIX);
     expect(held).toHaveLength(1);
     expect(await (await env.INBOX_FILES!.get(held[0]))!.text()).toContain('Which bed fits a 20kg dog?');
+  });
+
+  it('deletes held mail older than DEAD_LETTER_KEEP_HELD_MS and keeps younger held mail', async () => {
+    await seedShop();
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_HELD_PREFIX}old.eml`, RAW);
+    await retryDeadLetteredInbound(env as any);
+    expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(1);
+    await retryDeadLetteredInbound(env as any, Date.now() + DEAD_LETTER_KEEP_HELD_MS + 60_000);
+    expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(0);
   });
 
   it('does nothing when no message is waiting', async () => {

@@ -19,14 +19,16 @@ const RAW = [
 function fakeMessage(raw: string) {
   const bytes = new TextEncoder().encode(raw);
   let forwarded: string | null = null;
+  let rejected: string | null = null;
   return {
     msg: {
       raw: new Response(bytes).body!, // ReadableStream
       from: 'jane@example.com', to: 'support@activepaw.co.uk',
       forward: async (addr: string) => { forwarded = addr; },
-      setReject: () => {}
+      setReject: (reason: string) => { rejected = reason; }
     },
-    forwardedTo: () => forwarded
+    forwardedTo: () => forwarded,
+    rejectedWith: () => rejected
   };
 }
 
@@ -139,8 +141,25 @@ describe('handleInboundEmail keeps a message it could not store', () => {
 
   it('keeps nothing when the message is stored normally', async () => {
     await seedShop();
-    const { msg } = fakeMessage(RAW);
+    const { msg, rejectedWith } = fakeMessage(RAW);
     await handleInboundEmail(msg as any, env as any, ctx);
     expect([...await keys(DEAD_LETTER_RETRY_PREFIX), ...await keys(DEAD_LETTER_HELD_PREFIX)]).toHaveLength(0);
+    expect(rejectedWith()).toBeNull();
+  });
+
+  // Round 2: when not even a copy can be kept, a bounce tells the sender to try
+  // again, which beats a silent loss.
+  it('bounces the message when it can be neither stored nor kept', async () => {
+    await seedShop();
+    const { msg, rejectedWith } = fakeMessage(RAW);
+    await handleInboundEmail(msg as any, { ...env, DB: failingInsertDb(env.DB), INBOX_FILES: undefined } as any, ctx);
+    expect(rejectedWith()).toMatch(/try again/i);
+  });
+
+  it('does not bounce a message it kept for a retry', async () => {
+    await seedShop();
+    const { msg, rejectedWith } = fakeMessage(RAW);
+    await handleInboundEmail(msg as any, { ...env, DB: failingInsertDb(env.DB) } as any, ctx);
+    expect(rejectedWith()).toBeNull();
   });
 });

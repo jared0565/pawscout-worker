@@ -644,3 +644,69 @@ describe('formatted-only email at ingest', () => {
     expect(got.messages[0].body_text).toBe('Do you have the slow feeder in stock?');
   });
 });
+
+// Inbox audit 2026-12-05, theme T01, round 2 (review of the first cut): a store
+// that fails part-way must leave nothing a retry cannot finish.
+describe('ingest after a partial failure', () => {
+  const PDF = new TextEncoder().encode('%PDF-1.4 catalogue bytes');
+  const att: InboundAttachment = {
+    filename: 'Catalogue-2026.pdf', contentType: 'application/pdf', disposition: 'attachment',
+    contentId: null, related: false, bytes: PDF,
+  };
+  // A D1 whose statements matching `pattern` fail, as a passing D1 error would.
+  function failing(db: D1Database, pattern: RegExp): D1Database {
+    return new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (pattern.test(sql)) throw new Error('D1_ERROR: simulated outage');
+            return target.prepare(sql);
+          };
+        }
+        const v = Reflect.get(target, prop);
+        return typeof v === 'function' ? v.bind(target) : v;
+      }
+    });
+  }
+
+  it('a failed message insert leaves no empty thread behind', async () => {
+    const broken = new TenantStore(failing(env.DB, /INSERT INTO inbox_messages/i), SHOP);
+    await expect(ingestParsed(broken, pe({ messageId: '<p1@x>', subject: '' }))).rejects.toThrow();
+    expect(await new TenantStore(env.DB, SHOP).listThreads(null, 10)).toHaveLength(0);
+  });
+
+  it('bulk mail is stored already classified, with no separate classification write', async () => {
+    const broken = new TenantStore(failing(env.DB, /SET status = \?3, primary_category/i), SHOP);
+    const r = await ingestParsed(broken, pe({ messageId: '<p2@x>', headers: { precedence: 'bulk' } }));
+    const got = await new TenantStore(env.DB, SHOP).getThreadWithMessages(r.threadId);
+    expect(got?.thread.status).toBe('closed');
+    expect(got?.thread.primary_category).toBe('automated');
+    expect(got?.thread.classified_at).not.toBeNull();
+    expect(got?.labels).toContain('automated');
+  });
+
+  it('a retry finishes a reply whose reopen failed', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const a = await ingestParsed(store, pe({ messageId: '<q1@x>' }));
+    await store.setThreadStatus(a.threadId, 'awaiting_customer');
+    const reply = pe({ messageId: '<q2@x>', inReplyTo: '<q1@x>', references: ['<q1@x>'], text: 'It has not arrived, where is it?' });
+    const broken = new TenantStore(failing(env.DB, /SET status = 'needs_reply'/i), SHOP);
+    await expect(ingestParsed(broken, reply)).rejects.toThrow();
+    expect((await store.getThreadWithMessages(a.threadId))?.thread.status).toBe('awaiting_customer');
+    const again = await ingestParsed(store, reply, { recovering: true });
+    expect(again.threadId).toBe(a.threadId);
+    expect((await store.getThreadWithMessages(a.threadId))?.thread.status).toBe('needs_reply');
+  });
+
+  it('a retry stores the files of a message whose store failed before them, exactly once', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const files = env.INBOX_FILES as R2Bucket;
+    const msg = pe({ messageId: '<q3@x>', attachments: [att] });
+    const broken = new TenantStore(failing(env.DB, /SET last_message_at/i), SHOP);
+    await expect(ingestParsed(broken, msg, { files })).rejects.toThrow();
+    const r1 = await ingestParsed(store, msg, { files, recovering: true });
+    const r2 = await ingestParsed(store, msg, { files, recovering: true });
+    expect(r2.threadId).toBe(r1.threadId);
+    expect(await store.listAttachmentsForThread(r1.threadId)).toHaveLength(1);
+  });
+});

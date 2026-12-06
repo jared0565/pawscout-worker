@@ -156,6 +156,18 @@ describe('parseInbound', () => {
     });
   }
 
+  // Round 2: without an id a retried copy could not be deduped and was stored
+  // again (and counted toward the repeat-sender block).
+  it('gives a message with no Message-ID a stable id made from its bytes', async () => {
+    const raw = (body: string) => ['From: Jane <jane@example.com>', 'To: support@activepaw.co.uk', 'Subject: Hi', 'Content-Type: text/plain', '', body].join('\r\n');
+    const a = await parseInbound(raw('one'));
+    const b = await parseInbound(raw('one'));
+    const c = await parseInbound(raw('two'));
+    expect(a.messageId).toMatch(/^<nomsgid-[0-9a-f]{32}@inbox\.activepaw\.invalid>$/);
+    expect(b.messageId).toBe(a.messageId);
+    expect(c.messageId).not.toBe(a.messageId);
+  });
+
   it('marks the record when the parser itself fails, so the handler can keep the raw message', async () => {
     const spy = vi.spyOn(PostalMime, 'parse').mockRejectedValueOnce(new Error('boom'));
     try {

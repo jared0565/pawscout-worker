@@ -88,7 +88,7 @@ export async function parseInbound(raw: ArrayBuffer | Uint8Array | string): Prom
     const plainUsable = (email.text ?? '').replace(/[\u200b-\u200d\ufeff]/g, '').trim() !== '';
     const textFromHtml = !plainUsable && !!email.html;
     return {
-      messageId: email.messageId ?? null,
+      messageId: email.messageId || await syntheticMessageId(raw),
       inReplyTo: email.inReplyTo ?? headers['in-reply-to'] ?? null,
       references: splitRefs(email.references ?? headers['references']),
       from: { email: fromAddr.toLowerCase(), name: email.from?.name || null },
@@ -118,6 +118,16 @@ export async function parseInbound(raw: ArrayBuffer | Uint8Array | string): Prom
       parseFailed: true
     };
   }
+}
+
+/** A stable Message-ID for a message that has none, made from its bytes. Without
+ * one, a copy retried after a failed store could not be deduped and was stored
+ * again, counting toward the repeat-sender block (inbox audit 2026-12-05, T01). */
+async function syntheticMessageId(raw: ArrayBuffer | Uint8Array | string): Promise<string> {
+  const bytes = typeof raw === 'string' ? new TextEncoder().encode(raw) : raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hex = [...digest].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  return `<nomsgid-${hex}@inbox.activepaw.invalid>`;
 }
 
 /** The sender's Date header as ISO time, or the arrival time when there is none
