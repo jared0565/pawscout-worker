@@ -53,23 +53,35 @@ function errorText(e: unknown): string {
  * goes to the retry folder; a parse failure is held at once, because parsing it
  * again would fail the same way. Never throws: it runs inside the handler's own
  * failure path. Returns the key, or null when nothing could be kept (the
- * handler then bounces the message so the sender can try again). */
-export async function keepUnstoredInbound(env: Env, raw: ArrayBuffer, reason: Reason, error: unknown, from: string | null): Promise<string | null> {
+ * handler then bounces the message so the sender can try again). `shop` is the
+ * shop the email arrived for, when the handler got that far: a retry goes back
+ * to that shop only (aramid LLM review 604c616d, 2026-12-06). */
+export async function keepUnstoredInbound(env: Env, raw: ArrayBuffer, reason: Reason, error: unknown, from: string | null, shop: string | null): Promise<string | null> {
   const bucket = env.INBOX_FILES;
   if (!bucket) {
     console.warn(`inbound email NOT kept (no INBOX_FILES bucket): ${errorText(error)}`);
     return null;
   }
   const key = keyFor(reason === 'parse' ? DEAD_LETTER_HELD_PREFIX : DEAD_LETTER_RETRY_PREFIX);
+  const customMetadata: Record<string, string> = { reason, error: errorText(error), from: (from ?? '').slice(0, 200) };
+  if (shop) customMetadata.shop = shop;
   try {
-    await bucket.put(key, raw, { customMetadata: { reason, error: errorText(error), from: (from ?? '').slice(0, 200) } });
+    await bucket.put(key, raw, { customMetadata });
   } catch (e) {
     console.warn(`inbound email NOT kept (${errorText(e)}); original failure: ${errorText(error)}`);
     return null;
   }
   console.warn(`inbound email kept at ${key} after a ${reason} failure: ${errorText(error)}`);
-  if (reason === 'parse') await tellOwnerHeld(env, key, 'it could not be read', from);
+  if (reason === 'parse') await tellOwnerHeld(env, key, 'it could not be read', from, shop);
   return key;
+}
+
+/** The shop a kept message may be retried into: the one it arrived for, only
+ * while that shop is still active; with no recorded shop, the only active shop.
+ * Otherwise null: the message is held, never delivered to another tenant. */
+function shopFor(metaShop: string | undefined, active: readonly string[]): string | null {
+  if (metaShop) return active.includes(metaShop) ? metaShop : null;
+  return active.length === 1 ? active[0] : null;
 }
 
 /** The 15-minute run. Deletes held mail past its keeping time, then works
@@ -91,9 +103,8 @@ export async function retryDeadLetteredInbound(env: Env, now: number = Date.now(
   try {
     const listed = await bucket.list({ prefix: DEAD_LETTER_RETRY_PREFIX, limit: RETRY_LIST_LIMIT });
     if (!listed.objects.length) return;
-    const shop = (await listActiveShops(env.DB))[0];
-    if (!shop) return;
-    const store = new TenantStore(env.DB, shop);
+    const active = await listActiveShops(env.DB);
+    if (!active.length) return;
     let bytes = 0;
     for (const listedObj of listed.objects) {
       if (bytes > 0 && bytes + listedObj.size > RETRY_MAX_BYTES) break;
@@ -111,8 +122,14 @@ export async function retryDeadLetteredInbound(env: Env, now: number = Date.now(
         await bucket.put(heldKey, raw, { customMetadata: meta });
         await bucket.delete(listedObj.key);
         console.warn(`inbound email held at ${heldKey}: ${why}`);
-        if (!already) await tellOwnerHeld(env, heldKey, why, meta.from || null);
+        if (!already) await tellOwnerHeld(env, heldKey, why, meta.from || null, meta.shop || null);
       };
+      const shop = shopFor(meta.shop, active);
+      if (!shop) {
+        await hold(meta.shop ? `the shop it arrived for (${meta.shop}) is no longer active` : 'the shop it arrived for could not be established');
+        continue;
+      }
+      const store = new TenantStore(env.DB, shop);
       if (age > DEAD_LETTER_STOP_TRYING_MS) {
         await hold(`it was still not stored after ${Math.round(DEAD_LETTER_STOP_TRYING_MS / 3_600_000)} hours of retries (last error: ${meta.error || 'unknown'})`);
         continue;
@@ -136,12 +153,18 @@ export async function retryDeadLetteredInbound(env: Env, now: number = Date.now(
   }
 }
 
-/** One plain alert that an email is held and needs the owner. Best effort: the
- * alert reads the shop's config from D1, which may be what failed. */
-async function tellOwnerHeld(env: Env, key: string, why: string, from: string | null): Promise<void> {
+/** One plain alert that an email is held and needs the owner: the owner of the
+ * shop it arrived for (or of the only active shop when that is unknown), never
+ * another tenant's. Best effort: the alert reads the shop's config from D1,
+ * which may be what failed. */
+async function tellOwnerHeld(env: Env, key: string, why: string, from: string | null, metaShop: string | null): Promise<void> {
   try {
-    const shop = (await listActiveShops(env.DB))[0];
-    if (!shop) return;
+    const active = await listActiveShops(env.DB);
+    const shop = metaShop ?? (active.length === 1 ? active[0] : null);
+    if (!shop) {
+      console.warn(`held-email alert for ${key} not sent: the shop it arrived for is unknown`);
+      return;
+    }
     const cfg = await new TenantStore(env.DB, shop).getConfig();
     if (!cfg) return;
     const result = await alertOwner(env, cfg, 'An inbox email could not be stored',

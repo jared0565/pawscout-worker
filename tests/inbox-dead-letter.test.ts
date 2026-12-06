@@ -19,8 +19,8 @@ const RAW = [
   'Which bed fits a 20kg dog?'
 ].join('\r\n');
 
-async function seedShop() {
-  const store = new TenantStore(env.DB, 'a.myshopify.com');
+async function seedShop(shop = 'a.myshopify.com') {
+  const store = new TenantStore(env.DB, shop);
   await store.upsertTenant({ accessTokenEnc: 'tok', dekWrapped: 'd', scopes: 's' });
   await store.seedConfig({ collectionMap: ACTIVE_PAW_COLLECTION_MAP, gates: { popularityFloor: 1, priceMin: 1, priceMax: 9, relevance: 'title' }, pricing: DEFAULT_PRICING, floors: DEFAULT_FLOORS, llm: DEFAULT_LLM, addons: DEFAULT_ADDONS, fulfil: DEFAULT_FULFIL, inbox: DEFAULT_INBOX, target: 12 });
   return store;
@@ -106,6 +106,35 @@ describe('retryDeadLetteredInbound', () => {
     expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(1);
     await retryDeadLetteredInbound(env as any, Date.now() + DEAD_LETTER_KEEP_HELD_MS + 60_000);
     expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(0);
+  });
+
+  // aramid LLM review 604c616d (2026-12-06): a kept message was retried into
+  // whichever shop was first active, so it could reach another tenant.
+  it('retries a kept message into the shop it arrived for', async () => {
+    const a = await seedShop('a.myshopify.com');
+    const b = await seedShop('b.myshopify.com');
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { shop: 'b.myshopify.com' } });
+    await retryDeadLetteredInbound(env as any);
+    expect(await b.listThreads(null, 10)).toHaveLength(1);
+    expect(await a.listThreads(null, 10)).toHaveLength(0);
+  });
+
+  it('holds a kept message whose shop is no longer active, never delivering it to another shop', async () => {
+    const a = await seedShop('a.myshopify.com');
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW, { customMetadata: { shop: 'gone.myshopify.com' } });
+    await retryDeadLetteredInbound(env as any);
+    expect(await a.listThreads(null, 10)).toHaveLength(0);
+    expect(await keys(DEAD_LETTER_RETRY_PREFIX)).toHaveLength(0);
+    expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(1);
+  });
+
+  it('holds a kept message with no recorded shop when more than one shop is active', async () => {
+    const a = await seedShop('a.myshopify.com');
+    const b = await seedShop('b.myshopify.com');
+    await env.INBOX_FILES!.put(`${DEAD_LETTER_RETRY_PREFIX}one.eml`, RAW);
+    await retryDeadLetteredInbound(env as any);
+    expect([...await a.listThreads(null, 10), ...await b.listThreads(null, 10)]).toHaveLength(0);
+    expect(await keys(DEAD_LETTER_HELD_PREFIX)).toHaveLength(1);
   });
 
   it('does nothing when no message is waiting', async () => {

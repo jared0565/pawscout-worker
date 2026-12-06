@@ -125,7 +125,10 @@ describe('handleInboundEmail keeps a message it could not store', () => {
     await expect(handleInboundEmail(msg as any, { ...env, DB: failingInsertDb(env.DB) } as any, ctx)).resolves.toBeUndefined();
     const kept = await keys(DEAD_LETTER_RETRY_PREFIX);
     expect(kept).toHaveLength(1);
-    expect(await (await env.INBOX_FILES!.get(kept[0]))!.text()).toContain('Which bed fits a 20kg dog?');
+    const obj = await env.INBOX_FILES!.get(kept[0]);
+    expect(await obj!.text()).toContain('Which bed fits a 20kg dog?');
+    // The shop it arrived for, so a retry can never reach another tenant.
+    expect(obj!.customMetadata?.shop).toBe('a.myshopify.com');
   });
 
   it('holds a message the parser could not read instead of storing a blank record', async () => {
