@@ -25,12 +25,11 @@ export function stripQuotedReply(text: string | null | undefined): string {
   // Earliest divider that introduces a quoted chain. `(?:^|\n)` so the match index
   // points at the line start; slicing there keeps the customer's own text.
   const cutters: RegExp[] = [
-    /(?:^|\n)\s*On\s[\s\S]{0,300}?\bwrote:\s*(?:\n|$)/i, // Gmail / Apple Mail attribution
     /(?:^|\n)\s*-{2,}\s*Original Message\s*-{2,}/i,        // Outlook divider
     /(?:^|\n)\s*_{5,}\s*(?:\n|$)/,                         // Outlook underscore rule
     /(?:^|\n)\s*From:\s.+\n\s*(?:Sent|Date):\s/i,         // Outlook header block
   ];
-  let cut = t.length;
+  let cut = findQuoteAttribution(t)?.index ?? t.length;   // Gmail / Apple Mail attribution
   for (const re of cutters) {
     const m = t.match(re);
     if (m && m.index !== undefined && m.index < cut) cut = m.index;
@@ -49,4 +48,44 @@ export function stripQuotedReply(text: string | null | undefined): string {
     .join('\n')
     .replace(/\n{3,}/g, '\n\n');
   return head.trim();
+}
+
+/**
+ * Find a Gmail / Apple Mail reply attribution ("On <date>, <name> <address>
+ * wrote:"). Returns where it starts and where the text after it starts, or null.
+ *
+ * Found from its "wrote:" line, not from the first "On" in the message: the
+ * attribution ends a line with "wrote:" and begins with "On" on that line or one
+ * or two lines above it, the nearest first (a long name or a narrow wrap spreads
+ * it over up to three lines). It never spans a blank line or a ">"-quoted line,
+ * holds a digit or an "@" (a date or an address) and is at most 300 characters.
+ * The old pattern started at the first line beginning "On" that could reach
+ * "wrote:", so a customer's own sentence ("On Monday you told me...") was cut
+ * away with the quote (inbox audit 2026-12-05, theme T02). One definition,
+ * shared with the no-new-words check in contentless.ts.
+ *
+ * The offsets index the text with CRLF line ends turned into LF, as both callers
+ * pass it; slicing an un-normalised string with them would be off by one per line.
+ */
+export function findQuoteAttribution(text: string): { index: number; end: number } | null {
+  const t = text.replace(/\r\n/g, '\n');
+  const lines = t.split('\n');
+  const starts: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  const unusable = (line: string) => !line.trim() || /^\s*>/.test(line);
+  for (let i = 0; i < lines.length; i++) {
+    if (!/\bwrote:\s*$/i.test(lines[i]) || unusable(lines[i])) continue;
+    for (let j = i; j >= Math.max(0, i - 2); j--) {
+      if (j < i && unusable(lines[j])) break;
+      if (!/^\s*On\s/i.test(lines[j])) continue;
+      const attribution = lines.slice(j, i + 1).join('\n');
+      if (attribution.length > 300 || !/[\d@]/.test(attribution)) continue;
+      return { index: starts[j], end: Math.min(t.length, starts[i] + lines[i].length + 1) };
+    }
+  }
+  return null;
 }
