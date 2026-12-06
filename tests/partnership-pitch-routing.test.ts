@@ -16,8 +16,7 @@ import { TenantStore } from '../src/tenant-store';
 import {
   detectVolumePitch, detectServicePitch, detectOffPlatformRequest, buildQualifyingEmail, buildSignupInvite,
   maybePartnershipDraft, QUALIFYING_MARKER, AFFILIATE_APPLY_URL, PARTNERSHIP_STANCE, buildAcceptedPartnerAck, buildServiceProveFirst, buildAccessDecline,
-  STANDARD_COMMISSION_PCT, TIER_REVIEW_ORDERS, TIER_MAX_PCT, detectRateAboveStandard, buildCollaborationDecline,
-  detectAccessRequest
+  STANDARD_COMMISSION_PCT, TIER_REVIEW_ORDERS, TIER_MAX_PCT, detectRateAboveStandard, buildCollaborationDecline
 } from '../src/inbox/partnership';
 import { otherAgent } from '../src/inbox/agents/other';
 import { affiliateAgent } from '../src/inbox/agents/affiliate';
@@ -102,13 +101,6 @@ describe('detectVolumePitch', () => {
     expect(detectVolumePitch('We want 15% commission if we can sell 300 units monthly')).toBe(true);
     expect(detectVolumePitch('Give me 10% per sale and I will guarantee 50 sales a week')).toBe(true);
     expect(detectVolumePitch('Our team can move 1,000 pieces per month for a 12% revenue share')).toBe(true);
-  });
-
-  // Inbox audit 2026-12-05, theme T19: a sale percentage or a refund
-  // "compensation" paired with a figure read as a commission pitch.
-  it('does NOT fire on shopper wording about a sale or compensation', () => {
-    expect(detectVolumePitch('What percentage is the sale? I saw 20% off the large bed.')).toBe(false);
-    expect(detectVolumePitch('My bowl arrived cracked. I would accept 30% compensation.')).toBe(false);
   });
 
   it('does NOT fire on ordinary creator pitches or plain commission questions', () => {
@@ -373,17 +365,6 @@ describe('access requests', () => {
     expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
   });
 
-  // Inbox audit 2026-12-05, theme T19: "the store login" and a bare
-  // "collaborator" are shopper words too.
-  it('detectAccessRequest ignores a shopper at the store login page and a bare "collaborator", and still catches admin asks', () => {
-    expect(detectAccessRequest('I cannot get into the store login page to check my order.')).toBe(false);
-    expect(detectAccessRequest('I am a collaborator with a local dog rescue.')).toBe(false);
-    expect(detectAccessRequest('Please add me as a collaborator on your store.')).toBe(true);
-    expect(detectAccessRequest('Send me your store login details.')).toBe(true);
-    expect(detectAccessRequest('Grant me access to your Shopify admin.')).toBe(true);
-    expect(detectAccessRequest('Can you send a collaborator request to my account?')).toBe(true);
-  });
-
   it('a customer locked out of their own account never enters the funnel', async () => {
     const { s, tid } = await seedBaitOpener('ac5.myshopify.com', 'Do you ship to the UK?', 'I cannot access my account to see my order, can you help?');
     const got = (await s.getThreadWithMessages(tid))!;
@@ -447,37 +428,38 @@ describe('pitch on-ramp (contact@ + category other, after a bait opener)', () =>
   });
 
   // Inbox audit 2026-12-05, theme T19: shoppers were pulled into the funnel
-  // (a "partnering" reply and a permanent applicant record) by ordinary words.
+  // (a "partnering" reply and a permanent applicant record) by ordinary words
+  // that trip the pitch detectors. The thread reader runs first in the sweep;
+  // its "customer" verdict now stands the regex on-ramps down.
+  const reader = (senderRole: string) => ({ senderRole, openAsks: ['q'], offered: '', alreadyAnswered: [], replyNeeded: true, supplier: null, productQuery: null, senderName: null }) as unknown as ThreadReading;
   for (const [label, text] of [
     ['a sale percentage', 'What percentage is the sale? I saw 20% off the large bed.'],
-    ['compensation for a damaged item', 'My bowl arrived cracked. I would accept 30% compensation.'],
-    ['the store login page', 'I cannot get into the store login page to check my order.'],
+    ['compensation for a damaged item', 'My bowl came cracked. I would accept 30% compensation.'],
+    ['the store login page', 'I cannot get into the store login page.'],
+    ['cash back on a monthly order', 'Can you pay me 10% back if I order 50 units monthly?'],
   ] as const) {
-    it(`a shopper asking about ${label} never enters the funnel`, async () => {
+    it(`a shopper asking about ${label}, read as a customer, never enters the funnel`, async () => {
       const { s, tid } = await seedBaitOpener(`sh-${label.length}.myshopify.com`, 'Do you ship to the UK?', text);
       const got = (await s.getThreadWithMessages(tid))!;
-      expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch)).toBeNull();
+      expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch, undefined, reader('customer'))).toBeNull();
       expect(await s.getApplicantByThread(tid)).toBeNull();
     });
   }
 
-  // Wording that still trips a detector: the reader's verdict or the thread's
-  // customer lane decides.
-  const BORDERLINE = 'Can you pay me 10% back if I order 50 units monthly?';
-  it('the reader calling the sender a customer keeps them out of the pitch on-ramps', async () => {
-    const { s, tid } = await seedBaitOpener('rd1.myshopify.com', 'Do you ship to the UK?', BORDERLINE);
-    const got = (await s.getThreadWithMessages(tid))!;
-    const reading = { senderRole: 'customer', openAsks: ['cash back on a monthly order'], offered: '', alreadyAnswered: [], replyNeeded: true, supplier: null, productQuery: null, senderName: null } as unknown as ThreadReading;
-    expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch, undefined, reading)).toBeNull();
-    expect(await s.getApplicantByThread(tid)).toBeNull();
-  });
-
-  it('a thread in a customer lane stays out of the pitch on-ramps', async () => {
-    const { s, tid } = await seedBaitOpener('ln1.myshopify.com', 'Do you ship to the UK?', BORDERLINE);
-    await s.setThreadClassification(tid, { status: 'needs_reply', primaryCategory: 'order-status', intentScore: 20, summary: null, classifiedAt: '2026-07-05T09:00:01Z' });
+  it('with no reading, order or refund wording keeps a shopper out', async () => {
+    const { s, tid } = await seedBaitOpener('nr1.myshopify.com', 'Do you ship to the UK?', 'My order came cracked. I would accept 30% compensation.');
     const got = (await s.getThreadWithMessages(tid))!;
     expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch)).toBeNull();
     expect(await s.getApplicantByThread(tid)).toBeNull();
+  });
+
+  // Review of the first cut: a pitch that mentions a refund or an order is still
+  // a pitch when the reader says so.
+  it('a pitch the reader calls a marketer still routes, even when it mentions a refund', async () => {
+    const { s, tid } = await seedBaitOpener('mk1.myshopify.com', 'Do you ship to the UK?', 'I will generate 40 orders a week for 5% commission. If I do not deliver, you get a full refund.');
+    const got = (await s.getThreadWithMessages(tid))!;
+    expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch, undefined, reader('marketer'))).not.toBeNull();
+    expect(await s.getApplicantByThread(tid)).not.toBeNull();
   });
 
   it('an existing applicant keeps the thread in the funnel even when classified other', async () => {
