@@ -88,6 +88,23 @@ describe('stripQuotedReply keeps a customer line that starts with "On"', () => {
     expect(stripQuotedReply(body)).toBe('Yes please, the large one.');
   });
 
+  // Review of the first cut (2026-12-06): a long name or a narrow wrap spreads
+  // the attribution over three lines; that copy of our reply must still go.
+  it('still cuts an attribution wrapped over three lines', () => {
+    const body = 'Do you ship to Texas?\n\nOn Tuesday, December 1, 2026 at 9:12 AM\nActive Paw Customer Support <support@activepaw.co.uk>\nwrote:\n\n> Which size would you like?';
+    expect(stripQuotedReply(body)).toBe('Do you ship to Texas?');
+  });
+
+  it('still cuts a three-line attribution whose quote is not ">"-prefixed (our UK wording must not leak)', () => {
+    const body = 'Thanks\n\nOn Tuesday, December 1, 2026 at 09:12:34 AM GMT,\nActive Paw Customer Support\n<support@activepaw.co.uk> wrote:\n\nHi Sam, Delivery to the UK is 2-8 days.\nactivepaw.co.uk';
+    expect(stripQuotedReply(body)).toBe('Thanks');
+  });
+
+  it('does not pair a quoted "> On ... wrote:" line with the customer\'s own "On" line above it', () => {
+    const body = 'Large please, in grey.\nOn 2 Dec I asked about size 3.\n> On Mon, Nov 30, 2026 at 9:00 AM Sam <sam@x.com> wrote:\n> Do you have it in grey?';
+    expect(stripQuotedReply(body)).toBe('Large please, in grey.\nOn 2 Dec I asked about size 3.');
+  });
+
   it('still cuts an Apple Mail attribution', () => {
     const body = 'Grey please.\n\nOn 1 Dec 2026, at 09:12, Active Paw <support@activepaw.co.uk> wrote:\n\n> Which colour would you like?';
     expect(stripQuotedReply(body)).toBe('Grey please.');
