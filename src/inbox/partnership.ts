@@ -2,7 +2,7 @@ import type { AffiliateMode, ScreenFacts, ScreenVerdict, ThreadRow, MessageRow, 
 import { applySalutation, renderReplyHtml, applyFooter, draftReply, buildDraftTranscript, openInboundTexts, greetingName } from './draft';
 import { threadFilesFor } from './attachments';
 import { stripQuotedReply } from './quote';
-import { outboundBodies, repeatsPriorOutbound } from './repeat';
+import { outboundBodies, repeatsPriorOutbound, looksLikeCustomerMessage, PROTECTED_CATEGORIES } from './repeat';
 import type { CategoryAgent, Grounding } from './agents/types';
 import type { TenantStore } from '../tenant-store';
 import { COMMISSION_CLEARANCE_DAYS, type Env, type TenantConfig } from '../types';
@@ -179,9 +179,14 @@ export function detectVolumePitch(text: string): boolean {
   // bare "What commission do you offer?" at 1 signal (it belongs in the normal
   // funnel, not the volume-pitch lane) while "bring extra orders ... what
   // percentage would you offer?" reaches 2 by pairing with the volume promise.
+  // Inbox audit 2026-12-05, theme T19: a bare "compensation" (a damaged item)
+  // and a bare "what percentage" (a sale) are shopper words, and paired with a
+  // figure they pulled a customer into the funnel. Compensation counts only as
+  // the sender's own ("my/our compensation"), and "what percentage/rate" only
+  // when it asks what we pay.
   const commissionTopic =
-    /\b(commission|rev(?:enue)? ?share|per sale|payout|compensation|my cut|pay(?:ing)? (?:me|us))\b/.test(t)
-    || /\bwhat\s+(?:kind\s+of\s+)?(?:percentage|percent|cut|rate)\b/.test(t)
+    /\b(commission|rev(?:enue)? ?share|per sale|payout|(?:my|our) compensation|my cut|pay(?:ing)? (?:me|us))\b/.test(t)
+    || /\bwhat\s+(?:kind\s+of\s+)?(?:percentage|percent|cut|rate)\s+(?:of\s+commission|commission|(?:do|would|will|can|could)\s+you\s+(?:offer|give|pay))\b/.test(t)
     || /\b(?:percentage|percent|cut|rate)\s+(?:would|will|do|can|could)\s+you\s+(?:offer|give|pay)\b/.test(t);
   const percent = /\b\d{1,2}(?:\.\d)?\s*(?:%|percent)/.test(t);
   const volume =
@@ -305,17 +310,22 @@ export function detectOffPlatformRequest(text: string): boolean {
 export function detectAccessRequest(text: string): boolean {
   const t = (text ?? '').toLowerCase();
   if (!t.trim()) return false;
+  // Inbox audit 2026-12-05, theme T19: a bare "collaborator", "the store
+  // login" and "grant me access" are shopper words too ("I cannot get into the
+  // store login page"); each now needs an admin-shaped object.
   const ACCESS_RES: RegExp[] = [
-    /\bcollaborator\b/,
+    /\bcollaborator (?:access|account|request|invite|invitation|permissions?)\b/,
+    /\b(?:as|make me|make us) (?:a |an )?collaborator\b/,
     /\bstaff (?:account|access|login|log-in|permissions?)\b/,
     /\badmin (?:access|account|login|log-in|rights|permissions?|panel|dashboard)\b/,
     /\bsub[- ]?admin\b/,
     /\baccess to (?:your|the) (?:shopify|admin|back ?end|dashboard|theme|store admin|shop admin|(?:google |meta |facebook |tiktok )?ads? account|meta business|business manager|analytics)\b/,
     /\b(?:shopify|admin|back ?end|dashboard|theme|store admin) access\b/,
     /\badd (?:me|us|our team|my team) as (?:a |an )?(?:staff|collaborator|admin|user)\b/,
-    /\b(?:your|the) (?:store|shop|shopify|admin)(?:'s)? (?:login|log-in|credentials|password)\b/,
+    /\b(?:your|the) (?:shopify|admin)(?:'s)? (?:login|log-in|credentials|password)\b/,
+    /\b(?:your|the) (?:store|shop)(?:'s)? (?:credentials|password)\b/,
     /\b(?:store|shop|shopify|admin) login details\b/,
-    /\bgrant (?:me|us) access\b/,
+    /\bgrant (?:me|us) (?:\w+ ){0,2}access to (?:your|the) (?:store|shop|shopify|admin|back ?end|dashboard|theme)\b/,
   ];
   return ACCESS_RES.some((re) => re.test(t));
 }
@@ -1096,7 +1106,19 @@ export async function maybePartnershipDraft(
   // A bump never earns a fresh introduction (design 2026-11-19, 1d): with no
   // applicant, composeDraftForThread's contentless gate decides.
   if (!applicant && opts.contentless) return null;
-  if (!applicant && !servicePitch && !volumePitchNow && !accessRequestNow
+  // Shoppers stay out of the regex on-ramps (inbox audit 2026-12-05, theme T19):
+  // a sale percentage, a refund "compensation" or "the store login" tripped them
+  // and pulled a customer into the funnel with a permanent applicant record. The
+  // on-ramps stand down when the thread reader calls the sender a customer, when
+  // the latest text reads like an order or delivery query, or when the thread
+  // sits in a customer lane. isPartnershipLane (sales@, the Reason dropdown, an
+  // affiliate ask in the sender's own words) is unchanged: sales@ stays in the
+  // partnership lane by owner decision 2026-10-08.
+  const customerShaped = reading?.senderRole === 'customer'
+    || looksLikeCustomerMessage(latestNewText)
+    || (PROTECTED_CATEGORIES as readonly string[]).includes(thread.primary_category ?? '');
+  const pitchOnRamp = !customerShaped && (servicePitch || volumePitchNow || accessRequestNow);
+  if (!applicant && !pitchOnRamp
       && !isPartnershipLane({ inboundToAddrs, declaredIntent, primaryCategory: thread.primary_category, inboundTexts: openInboundTexts(got.messages) })) return null;
 
   const contact = await store.getContactByEmail(thread.contact_email);
