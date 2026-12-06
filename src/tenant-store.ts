@@ -2646,13 +2646,19 @@ export class TenantStore {
    *  Automated and spam threads are never candidates. Newest last_message_at
    *  first (fix round 2, 2026-09-27): an old thread whose reading keeps
    *  failing must never block newer customers behind it, up to the 10-per-
-   *  cycle cap. */
+   *  cycle cap. Owner decision 2026-12-06 (inbox audit, theme T04): a
+   *  converted (paid) thread follows the same rule, so "paid, when will it
+   *  ship?" reaches the queue; before, its new mail reached no queue at all.
+   *  A message that failed DMARC (likely spoofed) never makes a thread a
+   *  candidate: it would cost a reading and could reopen a real customer's
+   *  thread on a forger's words. */
   async closedReopenCandidates(limit = 10): Promise<ThreadRow[]> {
     const rs = await this.db
-      .prepare(`SELECT t.* FROM inbox_threads t WHERE t.shop = ?1 AND t.status = 'closed'
+      .prepare(`SELECT t.* FROM inbox_threads t WHERE t.shop = ?1 AND t.status IN ('closed', 'converted')
                 AND COALESCE(t.primary_category, '') NOT IN ('automated', 'spam')
                 AND EXISTS (SELECT 1 FROM inbox_messages m WHERE m.shop = t.shop AND m.thread_id = t.id
-                            AND m.direction = 'inbound' AND m.created_at > COALESCE(t.read_at, t.classified_at, t.created_at))
+                            AND m.direction = 'inbound' AND COALESCE(m.dmarc, '') <> 'fail'
+                            AND m.created_at > COALESCE(t.read_at, t.classified_at, t.created_at))
                 ORDER BY t.last_message_at DESC LIMIT ${Math.min(Math.max(limit, 1), 50)}`)
       .bind(this.shop).all<ThreadRow>();
     return rs.results ?? [];
@@ -2756,6 +2762,16 @@ export class TenantStore {
 
   async reopenThread(threadId: string): Promise<void> {
     await this.db.prepare(`UPDATE inbox_threads SET status = 'needs_reply', updated_at = ?3 WHERE shop = ?1 AND id = ?2`).bind(this.shop, threadId, new Date().toISOString()).run();
+  }
+
+  /** Reopen a closed or converted thread on the thread reader's verdict, and
+   *  stamp it classified now. The reader read the whole thread; without the
+   *  stamp the one-message reclassifier took it up on the next sweep and could
+   *  overrule the reader on a fragment, filing a reopened customer as spam
+   *  (inbox audit 2026-12-05, themes T03 and T04). */
+  async reopenThreadAfterReading(threadId: string): Promise<void> {
+    const now = new Date().toISOString();
+    await this.db.prepare(`UPDATE inbox_threads SET status = 'needs_reply', classified_at = ?3, updated_at = ?3 WHERE shop = ?1 AND id = ?2`).bind(this.shop, threadId, now).run();
   }
 
   async threadsNeedingDraft(limit = 15): Promise<ThreadRow[]> {
@@ -3786,6 +3802,11 @@ export class TenantStore {
    * Used by proposeInvoiceOne to avoid re-proposing in HITL mode every sweep. */
   async hasActiveInvoice(threadId: string): Promise<boolean> {
     const row = await this.db.prepare(`SELECT 1 FROM inbox_invoices WHERE shop = ?1 AND thread_id = ?2 AND status IN ('proposed','sent') LIMIT 1`).bind(this.shop, threadId).first<{ 1: number }>();
+    return row !== null;
+  }
+  /** True when any invoice on this thread has been paid. */
+  async hasPaidInvoice(threadId: string): Promise<boolean> {
+    const row = await this.db.prepare(`SELECT 1 AS x FROM inbox_invoices WHERE shop = ?1 AND thread_id = ?2 AND status = 'paid' LIMIT 1`).bind(this.shop, threadId).first<{ x: number }>();
     return row !== null;
   }
   getInvoiceByOrderId(shopifyOrderId: string): Promise<InvoiceRow | null> {

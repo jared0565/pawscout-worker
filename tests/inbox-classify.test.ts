@@ -77,6 +77,17 @@ describe('classifyEmail', () => {
     expect(await classifyEmail(llm, store, CFG, { subject: 's', body: 'b', fromEmail: 'a@b.com', auth: { spf: 'none', dkim: 'none', dmarc: 'none' } })).toBeNull();
   });
 
+  // Inbox audit 2026-12-05, theme T04: a missing or non-boolean isHuman used to
+  // read as false, which files the thread as spam with no review. It is a failed
+  // answer instead, so the next tier is tried and the thread stays pending.
+  for (const isHuman of [undefined, 'yes', 1]) {
+    it(`returns null when isHuman is ${JSON.stringify(isHuman) ?? 'missing'} (never defaults to spam)`, async () => {
+      const store = new TenantStore(env.DB, 'a.myshopify.com');
+      const llm = fakeLlm({ ...(isHuman === undefined ? {} : { isHuman }), category: 'lead', intentScore: 85, summary: 'Wants a bed', labels: ['lead'] });
+      expect(await classifyEmail(llm, store, CFG, { subject: 'Bed', body: 'Do you have the bed in grey?', fromEmail: 'a@b.com', auth: { spf: 'pass', dkim: 'pass', dmarc: 'pass' } })).toBeNull();
+    });
+  }
+
   it('returns null when the LLM has no key (degrades, never throws)', async () => {
     const store = new TenantStore(env.DB, 'a.myshopify.com');
     const c = await classifyEmail(new LlmClient({}), store, CFG, { subject: 's', body: 'b', fromEmail: 'a@b.com', auth: { spf: 'none', dkim: 'none', dmarc: 'none' } });

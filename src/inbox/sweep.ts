@@ -75,7 +75,10 @@ export async function runInboxClassifySweep(env: Env, fetchImpl: typeof fetch = 
         // model: a yes there skips the draft, so a supplier quoting prices could
         // otherwise get no reply, and every other thread would pay for a call
         // whose invoice could never be created.
-        const invoiceable = INVOICE_CATEGORIES.has(thread.primary_category ?? 'other');
+        // A thread with a paid invoice is a customer who has bought: a new
+        // message there needs a reply, never a second invoice for the same
+        // order (a converted thread reopens since 2026-12-06, inbox audit T04).
+        const invoiceable = INVOICE_CATEGORIES.has(thread.primary_category ?? 'other') && !(await store.hasPaidInvoice(thread.id));
         const handled = invoiceable && await proposeInvoiceOne(env, store, cfg, thread, fetchImpl);
         if (!handled) await draftOne(env, store, cfg, thread, fetchImpl);
       }
@@ -152,8 +155,12 @@ async function reclassifyOne(env: Env, store: TenantStore, cfg: TenantConfig, sh
   if (d.alert) await maybeAlertOwner(env, cfg, shop, thread, c.summary, d.primaryCategory, fetchImpl);
 }
 
-/** Read a closed thread that has a new message; reopen it only when a customer
- *  asks something still unanswered. A failed reading leaves it for the next run. */
+/** Read a closed or converted thread that has a new message; reopen it only
+ *  when a customer asks something still unanswered (owner decisions 2026-09-27
+ *  and 2026-12-06). A failed reading leaves it for the next run. A pending draft
+ *  older than the customer's latest message answers an older question, so it is
+ *  retired and the drafting pass writes a fresh one; a newer one (for example a
+ *  draft the owner asked for) is kept. */
 async function reopenCheckOne(env: Env, store: TenantStore, cfg: TenantConfig, thread: ThreadRow, fetchImpl: typeof fetch): Promise<void> {
   const got = await store.getThreadWithMessages(thread.id);
   if (!got) return;
@@ -163,7 +170,12 @@ async function reopenCheckOne(env: Env, store: TenantStore, cfg: TenantConfig, t
   }).catch(() => null);
   if (!reading) return;
   await store.saveThreadReading(thread.id, JSON.stringify(reading));
-  if (reading.senderRole === 'customer' && reading.openAsks.length > 0) await store.reopenThread(thread.id);
+  if (reading.senderRole === 'customer' && reading.openAsks.length > 0) {
+    const latestInbound = [...got.messages].reverse().find((m) => m.direction === 'inbound');
+    const pending = await store.getPendingDraft(thread.id);
+    if (pending && latestInbound && pending.created_at < latestInbound.created_at) await store.supersedePendingDrafts(thread.id);
+    await store.reopenThreadAfterReading(thread.id);
+  }
 }
 
 /**

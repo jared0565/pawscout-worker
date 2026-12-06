@@ -4,6 +4,7 @@ import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
 import { composeDraftForThread, runInboxClassifySweep } from '../src/inbox/sweep';
 import { THREAD_READER_MARKER } from '../src/inbox/thread-read';
+import { Vault } from '../src/vault';
 import { DEFAULT_INBOX } from '../src/inbox/types';
 import { AFFILIATE_APPLY_URL, buildSignupInvite, buildSecondTouch, buildCollaborationDecline } from '../src/inbox/partnership';
 import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
@@ -416,6 +417,87 @@ describe('closed threads (owner decision 2026-09-27)', () => {
     const before = calls.length;
     await runInboxClassifySweep(ENV, fetchImpl);
     expect(calls.length).toBe(before); // read_at now covers the last inbound
+  });
+
+  // Owner decision 2026-12-06 (inbox audit, theme T04): a converted (paid)
+  // thread follows the closed-thread rule. Its new mail used to reach no queue.
+  it('reopens a converted thread when the customer asks a real question', async () => {
+    const { s, tid } = await seed({ email: 'c@x.com', name: 'Cara', category: 'shipping-returns', inbound: ['Do you have the bed in grey?', 'Paid, thank you. When will it ship?'], outboundAfterFirst: 'Yes, here is your invoice.', status: 'converted' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: ['When will it ship?'], offered: '', alreadyAnswered: [], replyNeeded: true },
+      { customerAsks: ['when will it ship'], bodyText: 'Thank you for your order. Orders are processed within 24 hours, and we will email you tracking as soon as it ships.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('needs_reply');
+    expect(await s.getPendingDraft(tid)).not.toBeNull();
+  });
+
+  it('leaves a converted thread converted when the customer only says thanks', async () => {
+    const { s, tid } = await seed({ email: 'c@x.com', name: 'Cara', category: 'shipping-returns', inbound: ['Do you have the bed in grey?', 'Paid, thanks so much!'], outboundAfterFirst: 'Yes, here is your invoice.', status: 'converted' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: [], offered: '', alreadyAnswered: [], replyNeeded: false });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('converted');
+  });
+
+  // Review of the first cut (2026-12-06): a paid thread is a lead or product
+  // question, the only lanes the invoice step takes. Reopened, it must get a
+  // reply, never a second invoice for an order already paid.
+  it('a reopened paid lead gets a reply draft, not a second invoice', async () => {
+    const { s, tid } = await seed({ email: 'c@x.com', name: 'Cara', category: 'lead', inbound: ['I would like the large grey bed please', 'Paid, thank you. When will it ship?'], outboundAfterFirst: 'Here is your invoice.', status: 'converted' });
+    // A token the Admin client can open, as in production: with the seed's
+    // placeholder the invoice step throws and falls back to a draft, which
+    // hides the second-invoice path this test is about.
+    const vault = await Vault.fromMasterKey(env.PAWSCOUT_MASTER_KEY);
+    const dekWrapped = await vault.newTenantDek();
+    await s.upsertTenant({ accessTokenEnc: await vault.seal(dekWrapped, 'shpat_test'), dekWrapped, scopes: 'read_products' });
+    const paid = await s.insertInvoice({ threadId: tid, lineItems: [], total: 39.99, currency: 'GBP', coverText: 'Your invoice', confidence: 90, holdReasons: [], status: 'sent' });
+    await s.setInvoiceStatus(paid, 'paid', { paidAt: '2026-09-21T10:00:00Z' });
+    // Paid days ago, as in real use (a fresh invoice trips the 24-hour rate
+    // limit, which would hide the second proposal this test is about).
+    await env.DB.prepare('UPDATE inbox_invoices SET created_at = ?1 WHERE id = ?2').bind('2026-09-20T12:00:00Z', paid).run();
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      if (!String(url).includes('openrouter')) return new Response('{}', { status: 200 });
+      const sys = String(JSON.parse(String(init.body)).messages?.[0]?.content ?? '');
+      const content = sys.startsWith(THREAD_READER_MARKER)
+        ? { senderRole: 'customer', openAsks: ['When will it ship?'], offered: '', alreadyAnswered: [], replyNeeded: true }
+        : sys.includes('ready to buy specific')
+          ? { isInvoiceMoment: true, lineRequests: [{ query: 'large grey bed', qty: 1 }], coverText: 'Here is your invoice.', confidence: 90 }
+          : { customerAsks: ['when will it ship'], bodyText: 'Thank you for your order. Orders are processed within 24 hours, and we will email you tracking as soon as it ships.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false };
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }], usage: { cost: 0 } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect(await s.getPendingDraft(tid)).not.toBeNull();
+    expect(await s.hasActiveInvoice(tid)).toBe(false);
+  });
+
+  it('a reopen keeps a draft written after the customer\'s latest message', async () => {
+    const { s, tid } = await seed({ email: 'c@x.com', name: 'Cara', category: 'shipping-returns', inbound: ['Do you have the bed in grey?', 'Paid, thank you. When will it ship?'], outboundAfterFirst: 'Yes, here is your invoice.', status: 'converted' });
+    const did = await s.insertDraft({ threadId: tid, bodyText: 'It ships tomorrow.', bodyHtml: '<p>It ships tomorrow.</p>', confidence: 90, quotesPriceOrder: false, holdReasons: [], model: 'm', status: 'pending' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: ['When will it ship?'], offered: '', alreadyAnswered: [], replyNeeded: true });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getPendingDraft(tid))?.id).toBe(did);
+  });
+
+  it('a message that failed DMARC does not make a closed or converted thread a reopen candidate', async () => {
+    const fail = await seed({ email: 'f@x.com', name: 'F', category: 'shipping-returns', inbound: ['Do you ship to Ireland?'], status: 'converted' });
+    const ok = await seed({ email: 'g@x.com', name: 'G', category: 'shipping-returns', inbound: ['Do you ship to France?'], status: 'converted' });
+    for (const { s, tid } of [fail, ok]) await s.saveThreadReading(tid, JSON.stringify({ senderRole: 'customer', openAsks: [], offered: '', alreadyAnswered: [], replyNeeded: false }));
+    await new Promise((r) => setTimeout(r, 20));
+    await fail.s.insertInboundMessageIfNew({ threadId: fail.tid, messageId: '<spoof@x>', inReplyTo: null, references: [], from: 'f@x.com', to: 'contact@activepaw.co.uk', subject: 'Hello', bodyText: 'Where is my refund?', bodyHtml: null, headersJson: '{}', receivedAt: '2026-09-25T10:00:00Z', dmarc: 'fail' });
+    await ok.s.insertInboundMessageIfNew({ threadId: ok.tid, messageId: '<real@x>', inReplyTo: null, references: [], from: 'g@x.com', to: 'contact@activepaw.co.uk', subject: 'Hello', bodyText: 'Where is my parcel?', bodyHtml: null, headersJson: '{}', receivedAt: '2026-09-25T10:00:00Z', dmarc: 'pass' });
+    const ids = (await fail.s.closedReopenCandidates()).map((t) => t.id);
+    expect(ids).toContain(ok.tid);
+    expect(ids).not.toContain(fail.tid);
+  });
+
+  // The reader read the whole thread; the one-message reclassifier must not
+  // overrule it on the next sweep (verified in the audit: a reopened customer
+  // was filed as spam 15 minutes later).
+  it('a thread the reader reopened is not re-judged on its latest message alone', async () => {
+    const { s, tid } = await seed({ email: 'm@x.com', name: 'Mark', category: 'shipping-returns', inbound: ['Am I speaking to the owner?', 'Do you ship internationally?'], outboundAfterFirst: 'Hello, I am part of the team.', status: 'closed' });
+    const { fetchImpl } = llm({ senderRole: 'customer', openAsks: ['Do you ship internationally?'], offered: '', alreadyAnswered: [], replyNeeded: true },
+      { customerAsks: ['ship internationally'], bodyText: 'Yes, we ship internationally to most countries, and the delivery cost is shown at checkout before payment.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false });
+    await runInboxClassifySweep(ENV, fetchImpl);
+    expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('needs_reply');
+    expect((await s.reclassifyCandidates()).map((t) => t.id)).not.toContain(tid);
   });
 
   it('never touches automated or spam threads', async () => {
