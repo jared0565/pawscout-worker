@@ -4,6 +4,7 @@ import { deriveModels } from './llm-migrate';
 import { validateModelMenuPayload } from './validate';
 import { DEFAULT_INBOX, type InboxConfig } from './inbox/types';
 import type { ContactRow, ThreadRow, MessageRow, ThreadStatus, DraftRow, DraftStatus, DraftMeta, InvoiceRow, InvoiceLineItem, InvoiceStatus, ApplicantRow, PartnershipStage, ScreenVerdict, AttachmentRow } from './inbox/types';
+import { threadMatchRefs } from './inbox/gates';
 
 /** What an inbound message insert takes (insertInboundMessage / insertInboundMessageIfNew). */
 export interface InboundMessageInput {
@@ -2326,10 +2327,14 @@ export class TenantStore {
     return !!row;
   }
 
-  /** Find an existing thread for a reply: first by any referenced Message-ID,
-   * then by (contact + normalized subject). Returns the thread id or null. */
-  async matchThread(args: { contactEmail: string; inReplyTo: string | null; references: string[]; subjectNorm: string }): Promise<string | null> {
-    const refs = [args.inReplyTo, ...args.references].filter((r): r is string => !!r);
+  /** Find an existing thread for a reply: by any of the ids threadMatchRefs
+   * picks (which also include the message's own id, so a redelivered or
+   * re-ingested copy finds the thread it is stored in), then by (contact +
+   * normalized subject). Returns the thread id or null. The ids are capped so a
+   * long reply chain stays under D1's 100-parameter limit (inbox audit
+   * 2026-12-05, theme T01). */
+  async matchThread(args: { messageId?: string | null; contactEmail: string; inReplyTo: string | null; references: string[]; subjectNorm: string }): Promise<string | null> {
+    const refs = threadMatchRefs(args.messageId ?? null, args.inReplyTo, args.references);
     if (refs.length) {
       const ph = refs.map((_, i) => `?${i + 2}`).join(',');
       const row = await this.db
@@ -2385,6 +2390,87 @@ export class TenantStore {
     return (r.meta.changes ?? 0) > 0 ? id : null;
   }
 
+  /** Create a thread and store its first inbound message in ONE D1 transaction,
+   * so a failure leaves neither. A failed insert after a separate createThread
+   * used to leave an empty thread that the classify sweep could never finish and
+   * that every retry added to (inbox audit 2026-12-05, theme T01). Bulk or spam
+   * mail carries its classification and labels in the same transaction. The
+   * thread is not created when the message is already stored (two overlapping
+   * ingests of one message); the existing thread is returned with a null row id. */
+  async createThreadWithInboundMessage(
+    t: {
+      contactEmail: string; subject: string; subjectNorm: string; receivedAt: string; initialStatus: ThreadStatus; declaredIntent?: string | null;
+      classification?: { primaryCategory: string; intentScore: number; summary: string; classifiedAt: string };
+      labels?: string[];
+    },
+    m: Omit<InboundMessageInput, 'threadId'>
+  ): Promise<{ threadId: string; messageRowId: string | null }> {
+    const threadId = crypto.randomUUID();
+    const rowId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const c = t.classification;
+    const stmts = [
+      this.db.prepare(
+        `INSERT INTO inbox_threads (shop, id, contact_email, subject, subject_norm, status, last_message_at, created_at, updated_at, declared_intent,
+                                    primary_category, intent_score, summary, classified_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13
+         WHERE ?14 IS NULL OR NOT EXISTS (SELECT 1 FROM inbox_messages WHERE shop = ?1 AND message_id = ?14)`
+      ).bind(this.shop, threadId, t.contactEmail, t.subject, t.subjectNorm, t.initialStatus, t.receivedAt, now, t.declaredIntent ?? null,
+        c?.primaryCategory ?? null, c?.intentScore ?? null, c?.summary ?? null, c?.classifiedAt ?? null, m.messageId),
+      ...[...new Set(t.labels ?? [])].slice(0, 20).map((label) => this.db.prepare(
+        `INSERT INTO inbox_thread_labels (shop, thread_id, label)
+         SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM inbox_threads WHERE shop = ?1 AND id = ?2)`
+      ).bind(this.shop, threadId, label)),
+      this.db.prepare(
+        `INSERT INTO inbox_messages
+           (shop, id, thread_id, direction, message_id, in_reply_to, ref_ids, from_addr, to_addr, subject, body_text, body_html, headers_json, received_at, created_at, dmarc)
+         VALUES (?1, ?2, ?3, 'inbound', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT(shop, message_id) DO NOTHING`
+      ).bind(this.shop, rowId, threadId, m.messageId, m.inReplyTo,
+        m.references.join(' ') || null, m.from, m.to, m.subject, m.bodyText, m.bodyHtml, m.headersJson, m.receivedAt, now, m.dmarc ?? null),
+    ];
+    const results = await this.db.batch(stmts);
+    if ((results[results.length - 1].meta.changes ?? 0) > 0) return { threadId, messageRowId: rowId };
+    const existing = m.messageId
+      ? await this.db.prepare(`SELECT thread_id FROM inbox_messages WHERE shop = ?1 AND message_id = ?2`).bind(this.shop, m.messageId).first<{ thread_id: string }>()
+      : null;
+    return { threadId: existing?.thread_id ?? threadId, messageRowId: null };
+  }
+
+  /** A stored inbound message, by its Message-ID: its row id, the thread that
+   *  holds it, its sender and when it was stored; or null. */
+  async storedInboundMessage(messageId: string): Promise<{ id: string; thread_id: string; from_addr: string | null; created_at: string } | null> {
+    return await this.db
+      .prepare(`SELECT id, thread_id, from_addr, created_at FROM inbox_messages WHERE shop = ?1 AND message_id = ?2 AND direction = 'inbound'`)
+      .bind(this.shop, messageId)
+      .first<{ id: string; thread_id: string; from_addr: string | null; created_at: string }>() ?? null;
+  }
+
+  /** Whether a retry may still reopen a thread for a message stored at
+   *  `storedAt`: only when the thread had an earlier inbound (it existed before
+   *  this message) and nothing has happened since: no reply of ours and no draft.
+   *  A retry can come hours later; if the owner or the sweep answered in between,
+   *  reopening would ask for a second answer (inbox audit 2026-12-05, T01). */
+  async replayMayReopen(threadId: string, rowId: string, storedAt: string): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT
+          EXISTS (SELECT 1 FROM inbox_messages WHERE shop = ?1 AND thread_id = ?2 AND direction = 'inbound' AND id != ?3 AND created_at <= ?4) AS earlier,
+          EXISTS (SELECT 1 FROM inbox_messages WHERE shop = ?1 AND thread_id = ?2 AND direction = 'outbound' AND created_at >= ?4) AS answered,
+          EXISTS (SELECT 1 FROM inbox_drafts WHERE shop = ?1 AND thread_id = ?2 AND created_at >= ?4) AS drafted`)
+      .bind(this.shop, threadId, rowId, storedAt)
+      .first<{ earlier: number; answered: number; drafted: number }>();
+    return !!row && row.earlier === 1 && row.answered === 0 && row.drafted === 0;
+  }
+
+  /** True when any file record (stored, refused or failed) exists for a message. */
+  async messageHasAttachmentRows(messageRowId: string): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT 1 AS x FROM inbox_attachments WHERE shop = ?1 AND message_id = ?2 LIMIT 1`)
+      .bind(this.shop, messageRowId)
+      .first<{ x: number }>();
+    return !!row;
+  }
+
   // --- Inbound files (migration 0048, design 2026-11-14) ---
 
   async insertAttachment(r: Omit<AttachmentRow, 'shop' | 'created_at'>): Promise<void> {
@@ -2419,9 +2505,11 @@ export class TenantStore {
       .bind(this.shop, id).first<AttachmentRow>();
   }
 
+  /** Move a thread's last-message time forward, never back: a retried inbound
+   *  can be older than a reply we sent in between (inbox audit 2026-12-05, T01). */
   async touchThread(threadId: string, lastMessageAt: string): Promise<void> {
     await this.db
-      .prepare(`UPDATE inbox_threads SET last_message_at = ?3, updated_at = ?4 WHERE shop = ?1 AND id = ?2`)
+      .prepare(`UPDATE inbox_threads SET last_message_at = MAX(COALESCE(last_message_at, ?3), ?3), updated_at = ?4 WHERE shop = ?1 AND id = ?2`)
       .bind(this.shop, threadId, lastMessageAt, new Date().toISOString())
       .run();
   }

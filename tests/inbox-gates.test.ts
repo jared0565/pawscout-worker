@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseAuthResults, isAutomated, isHardSpam, normalizeSubject } from '../src/inbox/gates';
+import { parseAuthResults, isAutomated, isHardSpam, normalizeSubject, threadMatchRefs, THREAD_MATCH_REFS_MAX } from '../src/inbox/gates';
 import type { ParsedEmail } from '../src/inbox/types';
 
 function email(over: Partial<ParsedEmail>): ParsedEmail {
@@ -52,6 +52,31 @@ describe('isHardSpam', () => {
     expect(isHardSpam({ spf: 'pass', dkim: 'pass', dmarc: 'pass' })).toBe(false);
     expect(isHardSpam({ spf: 'none', dkim: 'none', dmarc: 'none' })).toBe(false);
   });
+});
+
+// Inbox audit 2026-12-05, theme T01: matchThread bound one query parameter per
+// reference, and D1 allows 100 per query, so a long reply chain failed the
+// whole store and the email was lost.
+describe('threadMatchRefs', () => {
+  const refs = Array.from({ length: 150 }, (_, i) => `<r${i}@x>`);
+
+  it('caps the ids a thread match binds', () =>
+    expect(threadMatchRefs('<own@x>', '<r149@x>', refs).length).toBeLessThanOrEqual(THREAD_MATCH_REFS_MAX));
+
+  it('keeps the message id first, then In-Reply-To, the root and the newest references', () => {
+    const out = threadMatchRefs('<own@x>', '<r149@x>', refs);
+    expect(out[0]).toBe('<own@x>');
+    expect(out[1]).toBe('<r149@x>');
+    expect(out).toContain('<r0@x>');
+    expect(out).toContain('<r148@x>');
+    expect(out).not.toContain('<r50@x>');
+  });
+
+  it('drops blanks and duplicates', () =>
+    expect(threadMatchRefs(null, '<a@x>', ['<a@x>', '', '<b@x>', '<a@x>'])).toEqual(['<a@x>', '<b@x>']));
+
+  it('is empty when there is nothing to match on', () =>
+    expect(threadMatchRefs(null, null, [])).toEqual([]));
 });
 
 describe('normalizeSubject', () => {

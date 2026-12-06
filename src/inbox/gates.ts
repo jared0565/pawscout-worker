@@ -40,6 +40,23 @@ export function isHardSpam(auth: AuthResults): boolean {
   return auth.dmarc === 'fail';
 }
 
+/** Most Message-IDs one thread match binds. D1 allows 100 bound parameters per
+ * query (the shop takes one), and a long reply chain carried more, which failed
+ * the store and lost the email (inbox audit 2026-12-05, theme T01). */
+export const THREAD_MATCH_REFS_MAX = 50;
+
+/** The Message-IDs to match a new message's thread on: its own id (so a
+ * redelivered or re-ingested copy finds the thread it is already stored in),
+ * In-Reply-To, the chain's root and its newest references, without blanks or
+ * duplicates and at most THREAD_MATCH_REFS_MAX of them. The lookup matches any
+ * of them; the order only decides which survive the cap. */
+export function threadMatchRefs(messageId: string | null, inReplyTo: string | null, references: readonly string[]): string[] {
+  const refs = references.filter(Boolean);
+  const newest = refs.slice(-(THREAD_MATCH_REFS_MAX - 3));
+  const ordered = [messageId, inReplyTo, refs[0], ...newest].filter((r): r is string => !!r);
+  return [...new Set(ordered)].slice(0, THREAD_MATCH_REFS_MAX);
+}
+
 /** Re:/Fwd:/AW:/SV: prefix-stripped, lowercased subject for thread matching. */
 export function normalizeSubject(subject: string): string {
   return subject.replace(/^(\s*(re|fwd?|aw|sv)\s*:\s*)+/i, '').trim().toLowerCase().slice(0, 200);

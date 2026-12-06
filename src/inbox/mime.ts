@@ -88,13 +88,13 @@ export async function parseInbound(raw: ArrayBuffer | Uint8Array | string): Prom
     const plainUsable = (email.text ?? '').replace(/[\u200b-\u200d\ufeff]/g, '').trim() !== '';
     const textFromHtml = !plainUsable && !!email.html;
     return {
-      messageId: email.messageId ?? null,
+      messageId: email.messageId || await syntheticMessageId(raw),
       inReplyTo: email.inReplyTo ?? headers['in-reply-to'] ?? null,
       references: splitRefs(email.references ?? headers['references']),
       from: { email: fromAddr.toLowerCase(), name: email.from?.name || null },
       to: (email.to ?? []).map((a) => (a.address ?? '').toLowerCase()).filter(Boolean),
       subject: email.subject ?? '',
-      date: email.date ? new Date(email.date).toISOString() : new Date().toISOString(),
+      date: isoDateOrNow(email.date),
       text: textFromHtml ? htmlToEmailText(email.html!) : (email.text ?? '').trim(),
       html: email.html ?? null,
       ...(textFromHtml ? { textFromHtml: true } : {}),
@@ -114,9 +114,29 @@ export async function parseInbound(raw: ArrayBuffer | Uint8Array | string): Prom
       text: '',
       html: null,
       headers: {},
-      attachments: []
+      attachments: [],
+      parseFailed: true
     };
   }
+}
+
+/** A stable Message-ID for a message that has none, made from its bytes. Without
+ * one, a copy retried after a failed store could not be deduped and was stored
+ * again, counting toward the repeat-sender block (inbox audit 2026-12-05, T01). */
+async function syntheticMessageId(raw: ArrayBuffer | Uint8Array | string): Promise<string> {
+  const bytes = typeof raw === 'string' ? new TextEncoder().encode(raw) : raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hex = [...digest].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+  return `<nomsgid-${hex}@inbox.activepaw.invalid>`;
+}
+
+/** The sender's Date header as ISO time, or the arrival time when there is none
+ * or it cannot be read. postal-mime hands back the raw header string when it
+ * cannot parse it, and toISOString() on that threw, which turned the whole
+ * email into a blank record (inbox audit 2026-12-05, theme T01). */
+function isoDateOrNow(date: string | undefined): string {
+  const t = date ? new Date(date).getTime() : NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : new Date().toISOString();
 }
 
 /** If `p` is a Shopify contact-form notification, pull out the real visitor.
