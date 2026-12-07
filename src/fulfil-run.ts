@@ -14,6 +14,7 @@ import { alertOwner } from './owner-alert';
 import { deliverOrderAlert, isOtherAlertMarker, recordAlertDue, retryOrderAlerts, type AlertSend } from './order-alert';
 import { applyCancel, type OwnerAlert } from './order-cancel';
 import { freightForVariant } from './variant-freight';
+import { customerTrackingUrl } from './tracking-link';
 
 // W-FULFIL Stage B: turn queued orders into paid CJ orders, then write tracking
 // back to Shopify. The money leg (createOrder + payBalance) only runs when
@@ -408,13 +409,6 @@ const FULFILL = `mutation pawscoutFulfill($f: FulfillmentInput!) {
   fulfillmentCreate(fulfillment: $f) { fulfillment { id status } userErrors { field message } }
 }`;
 
-/** Build the buyer-facing tracking URL: prefer CJ's own URL, else a universal
- * 17track lookup by number (CJ's carriers are rarely in Shopify's recognised list,
- * so without a url the buyer would see a bare, unclickable number). */
-function trackingUrlFor(trackNumber: string, cjUrl: string): string {
-  if (cjUrl && /^https?:\/\//i.test(cjUrl)) return cjUrl;
-  return `https://t.17track.net/en#nums=${encodeURIComponent(trackNumber)}`;
-}
 
 /** Write a tracking number back to Shopify (fulfils the order's open fulfillment orders). */
 async function writeTracking(admin: AdminGraphql, orderGid: string, trackNumber: string, company: string, url: string): Promise<void> {
@@ -1151,7 +1145,7 @@ export async function pollTracking(
       }
       if (waiting) continue;
 
-      const url = trackingUrlFor(detail.trackNumber, detail.trackUrl);
+      const url = customerTrackingUrl(detail.trackNumber, detail.trackUrl);
       try {
         await writeTracking(admin, `gid://shopify/Order/${o.shopify_order_id}`, detail.trackNumber, detail.logisticName, url);
         await store.updateOrder(o.shopify_order_id, { status: 'fulfilled', tracking_number: detail.trackNumber });
