@@ -31,6 +31,20 @@ describe('orderStatusAgent.ground', () => {
     expect(appendix).toContain('https://www.royalmail.com/track-your-item#/tracking-results/QP343982701GB');
     expect(appendix).not.toContain('17track');
   });
+  it('adds no link when Shopify holds none and the number is not Royal Mail\'s (no dead lookup page)', async () => {
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([
+      { name: '#1005', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-12-01', tracking: { number: 'TRK5', company: null, url: null } }
+    ]);
+    const appendix = orderStatusAgent.deterministicAppendix(await orderStatusAgent.ground(ctx(async () => ({}), 'where is my order?')))!;
+    expect(appendix).toBe('Order #1005: dispatched, tracking TRK5');
+  });
+  it('links a Royal Mail number to Royal Mail when Shopify holds no link', async () => {
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([
+      { name: '#1006', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-12-01', tracking: { number: 'QP343982701GB', company: null, url: null } }
+    ]);
+    const appendix = orderStatusAgent.deterministicAppendix(await orderStatusAgent.ground(ctx(async () => ({}), 'where is my order?')))!;
+    expect(appendix).toContain('https://www.royalmail.com/track-your-item#/tracking-results/QP343982701GB');
+  });
   it('asks for an order number when multiple match and none is named', async () => {
     vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([
       { name: '#1001', displayFulfillmentStatus: 'IN_TRANSIT', financialStatus: 'PAID', createdAt: '2026-06-20', tracking: null },

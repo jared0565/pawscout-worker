@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { customerTrackingUrl } from '../src/tracking-link';
+import { customerTrackingUrl, isRoyalMailNumber } from '../src/tracking-link';
 
 const RM = (n: string) => `https://www.royalmail.com/track-your-item#/tracking-results/${n}`;
 
@@ -10,6 +10,18 @@ describe('customerTrackingUrl', () => {
   it('sends a Royal Mail issued number (S10, GB suffix) to Royal Mail, whatever link the supplier gave', () => {
     expect(customerTrackingUrl('QP343982701GB', 'https://t.17track.net/en#nums=QP343982701GB')).toBe(RM('QP343982701GB'));
     expect(customerTrackingUrl('QP343982701GB', null)).toBe(RM('QP343982701GB'));
+  });
+
+  it('keeps a working carrier link that is not 17track, even for a GB number (a hand fulfilment by Parcelforce)', () => {
+    expect(customerTrackingUrl('PB123456789GB', 'https://www.parcelforce.com/track-trace?trackNumber=PB123456789GB'))
+      .toBe('https://www.parcelforce.com/track-trace?trackNumber=PB123456789GB');
+  });
+
+  it('answers whether a number is one Royal Mail issued', () => {
+    expect(isRoyalMailNumber('QP343982701GB')).toBe(true);
+    expect(isRoyalMailNumber(' qp343982701gb ')).toBe(true);
+    expect(isRoyalMailNumber('LX123456789CN')).toBe(false);
+    expect(isRoyalMailNumber('TRK1')).toBe(false);
   });
 
   it('accepts the number in any case and with surrounding spaces', () => {

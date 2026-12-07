@@ -1,7 +1,7 @@
 // src/inbox/agents/order-status.ts
 import type { CategoryAgent, AgentContext, Grounding } from './types';
 import { recentOrdersForEmail, type CustomerOrder } from '../../shopify-orders';
-import { customerTrackingUrl } from '../../tracking-link';
+import { customerTrackingUrl, isRoyalMailNumber } from '../../tracking-link';
 
 function pick(list: CustomerOrder[], message: string): CustomerOrder | null {
   // Try to match #-prefixed order number first (e.g., "#1001").
@@ -93,7 +93,9 @@ export const orderStatusAgent: CategoryAgent = {
     // The link Shopify holds is the one written at fulfilment, which for an
     // older order can be a 17track page that shows a Royal Mail number as
     // "Not found"; the customer gets the link that works for the number.
-    const link = customerTrackingUrl(o.tracking.number, o.tracking.url);
+    // With no link held, only a Royal Mail number gets one: a 17track lookup
+    // for any other number could be the same dead page.
+    const link = o.tracking.url || isRoyalMailNumber(o.tracking.number) ? customerTrackingUrl(o.tracking.number, o.tracking.url) : null;
     const url = link ? `: ${link}` : '';
     return `Order ${o.name}: ${(FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed')}, tracking ${o.tracking.number}${carrier}${url}`;
   }
