@@ -75,7 +75,8 @@ export const orderStatusAgent: CategoryAgent = {
       if (estimate && !estimate.overdue) {
         facts += ` It left the warehouse on ${estimate.left} and is expected to arrive between ${estimate.between}. Give the customer this window; do NOT say a delivery date cannot be given, and do NOT name the country it ships from.`;
       } else if (estimate) {
-        facts += ` It left the warehouse on ${estimate.left} and is now later than its usual delivery time (the latest expected day was ${estimate.last}). Apologise for the wait, say the team will look into it, and do NOT give a new delivery date or name the country it ships from.`;
+        // CJ may not have recorded a delivery yet, so the apology is conditional.
+        facts += ` It left the warehouse on ${estimate.left}, and its usual delivery time has now passed (the latest expected day was ${estimate.last}). If the customer says it has not arrived, apologise for the wait and say the team will look into it. Do NOT give a new delivery date or name the country it ships from.`;
       }
       return {
         confident: true,
@@ -139,7 +140,9 @@ const betweenDays = (a: number, b: number) => {
  * of the window has passed.
  */
 async function deliveryEstimate(ctx: AgentContext, row: OrderRow | null, shopifyStatus: string): Promise<Estimate | null> {
-  if (shopifyStatus !== 'FULFILLED' && shopifyStatus !== 'IN_TRANSIT') return null;
+  // Shopify's order-level status has no delivered value (a delivered order
+  // still reads FULFILLED), so CJ's own status decides below.
+  if (shopifyStatus !== 'FULFILLED') return null;
   if (!ctx.cj || !row?.cj_order_id) return null;
   try {
     const events = await ctx.store.listOrderEvents(row.shopify_order_id);
@@ -147,7 +150,9 @@ async function deliveryEstimate(ctx: AgentContext, row: OrderRow | null, shopify
     const quote = quotedRouteFromTrail(newest?.detail);
     if (!quote) return null;
     const dispatch = await ctx.cj.getDispatch(row.cj_order_id);
-    if (!dispatch?.dispatchedAt) return null;
+    // Only a parcel CJ says is still travelling gets a window: DELIVERED,
+    // CANCELLED, an unknown or an empty status gives none.
+    if (!dispatch?.dispatchedAt || dispatch.status.trim().toUpperCase() !== 'SHIPPED') return null;
     const band = bandAfterDispatch(quote.transit, quote.from, quote.to, resolveLogistics(ctx.cfg?.fulfil));
     if (!band) return null;
     const left = Date.parse(`${dispatch.dispatchedAt.slice(0, 10)}T00:00:00Z`);

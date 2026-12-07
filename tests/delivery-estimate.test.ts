@@ -28,6 +28,13 @@ describe('quotedRouteFromTrail', () => {
     expect(quotedRouteFromTrail(freightQuotedDetail('US', 'GB', 2, live, 5))).toEqual({ from: 'US', to: 'GB', transit: { min: 6, max: 12 } });
     expect(quotedRouteFromTrail(freightQuotedDetail('CN', 'IE', 1, live, null))).toEqual({ from: 'CN', to: 'IE', transit: { min: 6, max: 12 } });
   });
+  it('reads the other day formats CJ sends (tilde, en dash, a trailing "days")', () => {
+    const line = (days: string) => `CN->GB, 3 units: live USD 9.00 via CJPacket Ordinary (${days} days); allowed for USD 4.25`;
+    expect(quotedRouteFromTrail(line('8~12'))?.transit).toEqual({ min: 8, max: 12 });
+    expect(quotedRouteFromTrail(line('8\u201312'))?.transit).toEqual({ min: 8, max: 12 });
+    expect(quotedRouteFromTrail(line('8-12 days'))?.transit).toEqual({ min: 8, max: 12 });
+    expect(quotedRouteFromTrail(line('10'))?.transit).toEqual({ min: 10, max: 10 });
+  });
   it('answers null for anything else, so no figure is guessed', () => {
     expect(quotedRouteFromTrail(null)).toBeNull();
     expect(quotedRouteFromTrail('freight-mismatch: something new')).toBeNull();
@@ -94,7 +101,9 @@ describe('orderStatusAgent delivery estimate', () => {
     at('2026-12-16T09:00:00Z');
     vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([ORDER]);
     const g = await orderStatusAgent.ground(ctx(storeWith([{ kind: 'freight-quoted', detail: QUOTE }]), cjWith({ status: 'SHIPPED', dispatchedAt: '2026-12-04T12:33:39.000Z' })));
-    expect(g.facts).toContain('later than');
+    expect(g.facts).toContain('usual delivery time has now passed');
+    // conditional: a late apology only if the customer says it has not come
+    expect(g.facts).toContain('If the customer says it has not arrived');
     expect(g.facts).not.toContain('between 9 and 15 December');
     const appendix = orderStatusAgent.deterministicAppendix(g)!;
     expect(appendix).toContain('dispatched on 4 December');
@@ -136,10 +145,37 @@ describe('orderStatusAgent delivery estimate', () => {
     }
   });
 
-  it('gives no estimate for an order Shopify already shows as delivered', async () => {
+  // Shopify's order-level status has no delivered value: a delivered order
+  // still reads FULFILLED. CJ's own status is what says it is still travelling.
+  it('gives no estimate and no "late" wording once CJ says the order is delivered (Shopify still says FULFILLED)', async () => {
+    at('2026-12-20T03:00:00Z');
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([ORDER]);
+    const g = await orderStatusAgent.ground(ctx(storeWith([{ kind: 'freight-quoted', detail: QUOTE }]), cjWith({ status: 'DELIVERED', dispatchedAt: '2026-12-04T12:33:39.000Z' })));
+    expect(g.facts).toBe('Order #1004 is dispatched.');
+    expect(orderStatusAgent.deterministicAppendix(g)).not.toMatch(/expected|December/);
+  });
+
+  it('gives no estimate for any CJ status other than SHIPPED, even with a dispatch time', async () => {
     at('2026-12-07T03:00:00Z');
-    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([{ ...ORDER, displayFulfillmentStatus: 'DELIVERED' }]);
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([ORDER]);
+    for (const status of ['CANCELLED', '', 'SOMETHING_NEW']) {
+      const g = await orderStatusAgent.ground(ctx(storeWith([{ kind: 'freight-quoted', detail: QUOTE }]), cjWith({ status, dispatchedAt: '2026-12-04T12:33:39.000Z' })));
+      expect(g.facts).toBe('Order #1004 is dispatched.');
+    }
+  });
+
+  it('gives no estimate for an order the worker never booked with CJ (no supplier order id)', async () => {
+    at('2026-12-07T03:00:00Z');
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([ORDER]);
+    const store = { ...storeWith([{ kind: 'freight-quoted', detail: QUOTE }]), getOrderByName: async () => ({ ...row, cj_order_id: null }) };
+    const g = await orderStatusAgent.ground(ctx(store, cjWith({ status: 'SHIPPED', dispatchedAt: '2026-12-04T12:33:39.000Z' })));
+    expect(g.facts).toBe('Order #1004 is dispatched.');
+  });
+
+  it('gives no estimate for an order not yet fulfilled in Shopify', async () => {
+    at('2026-12-07T03:00:00Z');
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([{ ...ORDER, displayFulfillmentStatus: 'PARTIALLY_FULFILLED' }]);
     const g = await orderStatusAgent.ground(ctx(storeWith([{ kind: 'freight-quoted', detail: QUOTE }]), cjWith({ status: 'SHIPPED', dispatchedAt: '2026-12-04T12:33:39.000Z' })));
-    expect(g.facts).toBe('Order #1004 is delivered.');
+    expect(g.facts).toBe('Order #1004 is partly dispatched.');
   });
 });

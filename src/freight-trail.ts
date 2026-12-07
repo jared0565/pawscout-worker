@@ -50,7 +50,9 @@ const QUOTED = /^([A-Z]{2})->([A-Z]{2}), \d+ units?: live USD \d+\.\d{2} via .* 
  *  rather than a guessed one. */
 export function quotedRouteFromTrail(detail: string | null | undefined): { from: string; to: string; transit: DayRange } | null {
   const m = QUOTED.exec(String(detail ?? ''));
-  if (!m || !/^\d{1,3}(?:\s*-\s*\d{1,3})?$/.test(m[3].trim())) return null;
+  // The days are CJ's raw logisticAging: "5-9", "8~12", an en dash, a bare
+  // "10", or with its own trailing "days". Anything else gives no figure.
+  if (!m || !/^\d{1,3}(?:\s*[-~\u2013\u2014]\s*\d{1,3})?(?:\s*days?)?$/i.test(m[3].trim())) return null;
   const transit = parseDaysRange(m[3]);
   return transit ? { from: m[1], to: m[2], transit } : null;
 }
