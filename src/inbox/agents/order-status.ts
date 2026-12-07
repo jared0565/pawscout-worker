@@ -2,6 +2,9 @@
 import type { CategoryAgent, AgentContext, Grounding } from './types';
 import { recentOrdersForEmail, type CustomerOrder } from '../../shopify-orders';
 import { customerTrackingUrl, isRoyalMailNumber } from '../../tracking-link';
+import { quotedRouteFromTrail } from '../../freight-trail';
+import { bandAfterDispatch, resolveLogistics } from '../../logistics';
+import type { OrderRow } from '../../tenant-store';
 
 function pick(list: CustomerOrder[], message: string): CustomerOrder | null {
   // Try to match #-prefixed order number first (e.g., "#1001").
@@ -51,8 +54,9 @@ export const orderStatusAgent: CategoryAgent = {
       // fulfilment pipeline's own state from D1. Best-effort - a lookup failure
       // keeps the plain Shopify status (which is at worst vague, never false).
       let stockout = false;
+      let row: OrderRow | null = null;
       try {
-        const row = await ctx.store.getOrderByName(order.name);
+        row = await ctx.store.getOrderByName(order.name);
         const holds = row?.hold_reasons ? (JSON.parse(row.hold_reasons) as string[]) : [];
         stockout = row?.status === 'error' && holds.some((h) => typeof h === 'string' && h.startsWith('stockout'));
       } catch { /* keep the Shopify status */ }
@@ -66,11 +70,19 @@ export const orderStatusAgent: CategoryAgent = {
       }
 
       const status = FRIENDLY[order.displayFulfillmentStatus] ?? 'being processed';
+      const estimate = await deliveryEstimate(ctx, row, order.displayFulfillmentStatus);
+      let facts = `Order ${order.name} is ${status}.`;
+      if (estimate && !estimate.overdue) {
+        facts += ` It left the warehouse on ${estimate.left} and is expected to arrive between ${estimate.between}. Give the customer this window; do NOT say a delivery date cannot be given, and do NOT name the country it ships from.`;
+      } else if (estimate) {
+        // CJ may not have recorded a delivery yet, so the apology is conditional.
+        facts += ` It left the warehouse on ${estimate.left}, and its usual delivery time has now passed (the latest expected day was ${estimate.last}). If the customer says it has not arrived, apologise for the wait and say the team will look into it. Do NOT give a new delivery date or name the country it ships from.`;
+      }
       return {
         confident: true,
         quotesFigure: true,
-        facts: `Order ${order.name} is ${status}.`,
-        data: order
+        facts,
+        data: estimate ? { ...order, estimate } : order
       };
     } catch (e) {
       console.warn(`orderStatusAgent.ground failed: ${(e as Error).message}`);
@@ -80,15 +92,20 @@ export const orderStatusAgent: CategoryAgent = {
 
   promptFragment(g: Grounding): string {
     void g;
-    return 'You are the order-status specialist. Report only the grounded order status. Never invent an order number, status, date, or tracking number. A precise status/tracking line is appended after your reply, so do NOT restate the tracking number from that appendix. If no order is grounded, ask in the first sentence for the order number or the email used at checkout. After confirming status, a brief relationship touch is welcome but no pressure. Example (no order grounded): "Happy to check that for you. Could you share your order number or the email you used at checkout?"';
+    return 'You are the order-status specialist. Report only the grounded order status. Never invent an order number, status, date, or tracking number. When the grounded facts give an expected delivery window, state it plainly; never say a delivery date cannot be given when one is grounded. A precise status/tracking line is appended after your reply, so do NOT restate the tracking number from that appendix. If no order is grounded, ask in the first sentence for the order number or the email used at checkout. After confirming status, a brief relationship touch is welcome but no pressure. Example (no order grounded): "Happy to check that for you. Could you share your order number or the email you used at checkout?"';
   },
 
   deterministicAppendix(g: Grounding): string | null {
     if (!g.confident) return null;
-    const o = g.data as (CustomerOrder & { stockout?: boolean }) | undefined;
+    const o = g.data as (CustomerOrder & { stockout?: boolean; estimate?: Estimate }) | undefined;
     if (!o) return null;
     if (o.stockout) return `Order ${o.name}: temporarily held - an item is unexpectedly out of stock. Our team is arranging the quickest resolution and will contact you with your options.`;
-    if (!o.tracking) return `Order ${o.name}: ${(FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed')}.`;
+    // A window is only printed while it is still ahead; past it, the line
+    // keeps the dispatch day and gives no date that has already gone by.
+    const state = o.estimate
+      ? `dispatched on ${o.estimate.left}${o.estimate.overdue ? '' : `, expected between ${o.estimate.between}`}`
+      : (FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed');
+    if (!o.tracking) return `Order ${o.name}: ${state}.`;
     const carrier = o.tracking.company ? ` (${o.tracking.company})` : '';
     // The link Shopify holds is the one written at fulfilment, which for an
     // older order can be a 17track page that shows a Royal Mail number as
@@ -97,8 +114,55 @@ export const orderStatusAgent: CategoryAgent = {
     // for any other number could be the same dead page.
     const link = o.tracking.url || isRoyalMailNumber(o.tracking.number) ? customerTrackingUrl(o.tracking.number, o.tracking.url) : null;
     const url = link ? `: ${link}` : '';
-    return `Order ${o.name}: ${(FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed')}, tracking ${o.tracking.number}${carrier}${url}`;
+    return `Order ${o.name}: ${state}, tracking ${o.tracking.number}${carrier}${url}`;
   }
 };
+
+/** `between` reads "9 and 15 December", or "30 December and 5 January". */
+type Estimate = { left: string; between: string; last: string; overdue: boolean };
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const DAY_MS = 86_400_000;
+const dayMonth = (ms: number) => { const d = new Date(ms); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
+const betweenDays = (a: number, b: number) => {
+  const x = new Date(a), y = new Date(b);
+  return x.getUTCMonth() === y.getUTCMonth() ? `${x.getUTCDate()} and ${dayMonth(b)}` : `${dayMonth(a)} and ${dayMonth(b)}`;
+};
+
+/**
+ * When a dispatched order should arrive, from three real figures only: the
+ * day CJ says the parcel left its warehouse, the channel days the order was
+ * booked on (its own freight-quoted trail line, never the route's synced
+ * row, which can be another channel), and the owner's logistics settings
+ * (bandAfterDispatch: transit + customs if cross-border + slack). Any figure
+ * missing, CJ unreachable, or an order not yet left or already delivered:
+ * null, and the reply keeps the plain status. `overdue` once the last day
+ * of the window has passed.
+ */
+async function deliveryEstimate(ctx: AgentContext, row: OrderRow | null, shopifyStatus: string): Promise<Estimate | null> {
+  // Shopify's order-level status has no delivered value (a delivered order
+  // still reads FULFILLED), so CJ's own status decides below.
+  if (shopifyStatus !== 'FULFILLED') return null;
+  if (!ctx.cj || !row?.cj_order_id) return null;
+  try {
+    const events = await ctx.store.listOrderEvents(row.shopify_order_id);
+    const newest = [...events].reverse().find((e) => e.kind === 'freight-quoted');
+    const quote = quotedRouteFromTrail(newest?.detail);
+    if (!quote) return null;
+    const dispatch = await ctx.cj.getDispatch(row.cj_order_id);
+    // Only a parcel CJ says is still travelling gets a window: DELIVERED,
+    // CANCELLED, an unknown or an empty status gives none.
+    if (!dispatch?.dispatchedAt || dispatch.status.trim().toUpperCase() !== 'SHIPPED') return null;
+    const band = bandAfterDispatch(quote.transit, quote.from, quote.to, resolveLogistics(ctx.cfg?.fulfil));
+    if (!band) return null;
+    const left = Date.parse(`${dispatch.dispatchedAt.slice(0, 10)}T00:00:00Z`);
+    if (!Number.isFinite(left)) return null;
+    const last = left + band.max * DAY_MS;
+    return { left: dayMonth(left), between: betweenDays(left + band.min * DAY_MS, last), last: dayMonth(last), overdue: Date.now() >= last + DAY_MS };
+  } catch (e) {
+    console.warn(`orderStatusAgent delivery estimate skipped: ${(e as Error).message}`);
+    return null;
+  }
+}
 
 function hedge(facts: string): Grounding { return { confident: false, quotesFigure: false, facts }; }

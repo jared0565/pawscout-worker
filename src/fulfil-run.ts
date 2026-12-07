@@ -15,6 +15,7 @@ import { deliverOrderAlert, isOtherAlertMarker, recordAlertDue, retryOrderAlerts
 import { applyCancel, type OwnerAlert } from './order-cancel';
 import { freightForVariant } from './variant-freight';
 import { customerTrackingUrl } from './tracking-link';
+import { freightQuotedDetail, FREIGHT_HOLD_PREFIX, approvedFreightUsd } from './freight-trail';
 
 // W-FULFIL Stage B: turn queued orders into paid CJ orders, then write tracking
 // back to Shopify. The money leg (createOrder + payBalance) only runs when
@@ -155,34 +156,9 @@ async function countTrailingFreightFailures(store: TenantStore, shopifyOrderId: 
 const usd = (n: number) => `USD ${n.toFixed(2)}`;
 const unitsText = (n: number) => `${n} unit${n === 1 ? '' : 's'}`;
 
-/** The trail line for a live basket quote and the figure it was checked
- *  against: no name, address or supplier text, only route, count, the
- *  supplier's channel name and the two numbers. */
-function freightQuotedDetail(origin: string, dest: string, units: number, live: { priceUsd: number; days: string; name: string }, allowedUsd: number | null): string {
-  const compared = allowedUsd == null ? `no synced ${origin}->${dest} rate to compare with` : `allowed for ${usd(allowedUsd)}`;
-  return `${origin}->${dest}, ${unitsText(units)}: live ${usd(live.priceUsd)} via ${live.name} (${live.days} days); ${compared}`;
-}
-
-/** How a freight-mismatch hold's trail line starts; freightQuotedDetail
- *  follows it, so the line carries the live figure the owner was shown. */
-const FREIGHT_HOLD_PREFIX = 'freight-mismatch: ';
-
-/** The live figure the newest freight-mismatch hold showed the owner, read
- *  back from that hold's own trail line (FREIGHT_HOLD_PREFIX, then
- *  freightQuotedDetail, whose "live USD n via" is the live figure). Releasing
- *  that hold approves this figure. Kept beside the writer above so the two
- *  cannot drift. Null when no such line stands, or the newest one cannot be
- *  read, and null is never taken as approval of anything. */
-function approvedFreightUsd(trail: { kind: string; detail: string | null }[]): number | null {
-  for (let i = trail.length - 1; i >= 0; i--) {
-    const e = trail[i];
-    if (e.kind !== 'gate-held' || !e.detail?.startsWith(FREIGHT_HOLD_PREFIX)) continue;
-    const m = /: live USD (\d+(?:\.\d+)?) via /.exec(e.detail);
-    const n = m ? Number(m[1]) : NaN;
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
+// The freight trail line (freightQuotedDetail), the hold prefix and the
+// readers of that line live together in src/freight-trail.ts, so the writer
+// and every reader cannot drift.
 
 /** Write a cancel/hold gate decision to the row + trail in one place, so the
  *  pre-create and pre-pay checks (points 2 and 5 below) stay identical. Uses

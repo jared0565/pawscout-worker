@@ -269,6 +269,14 @@ export function parseCjPrice(v: unknown): number {
   return m ? Number(m[0]) : 0;
 }
 
+/** A CJ "YYYY-MM-DD HH:MM:SS" time (UTC) as an ISO string; null for anything else. */
+function cjUtcTime(v: unknown): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/.exec(String(v ?? '').trim());
+  if (!m) return null;
+  const t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
 export class CjClient {
   constructor(
     private readonly token: () => Promise<string>,
@@ -693,6 +701,20 @@ export class CjClient {
    */
   async deleteOrder(orderId: string): Promise<void> {
     await this.query('DELETE', '/shopping/order/deleteOrder', { orderId });
+  }
+
+  /**
+   * Whether and when the parcel left CJ's warehouse, and nothing else: the
+   * detail also holds the recipient's name and address, which never leave
+   * this method. `dispatchedAt` is CJ's `outWarehouseTime` as an ISO time,
+   * null until the parcel has left or when CJ sends a shape this does not
+   * know. CJ's times are UTC: order #1004's createDate 2026-12-01 13:45:15
+   * matched PawScout's own supplier-order-created event at 13:45:15.627Z.
+   */
+  async getDispatch(orderId: string): Promise<{ status: string; dispatchedAt: string | null } | null> {
+    const d = (await this.get('/shopping/order/getOrderDetail', { orderId })) as Record<string, unknown> | null;
+    if (!d) return null;
+    return { status: String(d.orderStatus ?? d.status ?? ''), dispatchedAt: cjUtcTime(d.outWarehouseTime) };
   }
 
   /** Read-only: CJ's order detail exactly as CJ sent it, for the diagnostic

@@ -84,6 +84,21 @@ export function doorToDoorBand(route: LogisticsRoute | null | undefined, l: Logi
   return { min, max };
 }
 
+/**
+ * Customer-facing DISPATCH->DOOR band (CALENDAR days) for an order that has
+ * left the warehouse: the same model as doorToDoorBand without the processing
+ * days, which are already behind it. min = transitMin; max = transitMax +
+ * customs (if cross-border) + slack. Null on a range that is not finite or
+ * not ordered (the caller then gives no estimate).
+ */
+export function bandAfterDispatch(transit: DayRange, from: string, to: string, l: LogisticsConfig): DayRange | null {
+  if (!transit || !Number.isFinite(transit.min) || !Number.isFinite(transit.max) || transit.min < 0 || transit.max < transit.min) return null;
+  const customs = from !== to ? l.customsDaysMax : 0;
+  const max = transit.max + customs + l.transitSlackDays;
+  if (!Number.isFinite(max) || max < transit.min) return null;
+  return { min: transit.min, max };
+}
+
 /** Format a band for customer-facing copy, e.g. {min:6,max:21} -> "6-21". Empty on null. */
 export function formatBand(band: DayRange | null): string {
   if (!band) return '';
