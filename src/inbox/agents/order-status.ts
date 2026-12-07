@@ -1,6 +1,7 @@
 // src/inbox/agents/order-status.ts
 import type { CategoryAgent, AgentContext, Grounding } from './types';
 import { recentOrdersForEmail, type CustomerOrder } from '../../shopify-orders';
+import { customerTrackingUrl, isRoyalMailNumber } from '../../tracking-link';
 
 function pick(list: CustomerOrder[], message: string): CustomerOrder | null {
   // Try to match #-prefixed order number first (e.g., "#1001").
@@ -89,7 +90,13 @@ export const orderStatusAgent: CategoryAgent = {
     if (o.stockout) return `Order ${o.name}: temporarily held - an item is unexpectedly out of stock. Our team is arranging the quickest resolution and will contact you with your options.`;
     if (!o.tracking) return `Order ${o.name}: ${(FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed')}.`;
     const carrier = o.tracking.company ? ` (${o.tracking.company})` : '';
-    const url = o.tracking.url ? `: ${o.tracking.url}` : '';
+    // The link Shopify holds is the one written at fulfilment, which for an
+    // older order can be a 17track page that shows a Royal Mail number as
+    // "Not found"; the customer gets the link that works for the number.
+    // With no link held, only a Royal Mail number gets one: a 17track lookup
+    // for any other number could be the same dead page.
+    const link = o.tracking.url || isRoyalMailNumber(o.tracking.number) ? customerTrackingUrl(o.tracking.number, o.tracking.url) : null;
+    const url = link ? `: ${link}` : '';
     return `Order ${o.name}: ${(FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed')}, tracking ${o.tracking.number}${carrier}${url}`;
   }
 };
