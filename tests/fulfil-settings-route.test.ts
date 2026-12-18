@@ -104,6 +104,29 @@ describe('POST /api/fulfil keeps every setting it was not asked to change', () =
     expect(await storedFulfil()).toEqual(rest);
   });
 
+  it('saving the alert email alone keeps the stored mode', async () => {
+    const store = await seed();
+    await store.saveFulfil({ ...LIVE, mode: 'pawscout' });
+    const res = await post({ alertEmail: 'new@example.com' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, mode: 'pawscout', createOnly: true, alertEmail: 'new@example.com' });
+    expect(await storedFulfil()).toMatchObject({ mode: 'pawscout', createOnly: true, alertEmail: 'new@example.com', gbFreeUkLive: true });
+  });
+
+  it('changing create-only alone keeps the stored mode', async () => {
+    const store = await seed();
+    await store.saveFulfil({ ...LIVE, mode: 'pawscout' });
+    const res = await post({ createOnly: false });
+    expect(await res.json()).toMatchObject({ ok: true, mode: 'pawscout', createOnly: false });
+  });
+
+  it('refuses a body that names nothing to change', async () => {
+    await seed();
+    const res = await post({});
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ ok: false, error: 'Nothing to change' });
+  });
+
   it('a refused request writes nothing', async () => {
     await seed();
     expect((await post({ mode: 'auto' })).status).toBe(400);

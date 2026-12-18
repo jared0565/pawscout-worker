@@ -793,6 +793,7 @@ async function rewriteDescsNow(){
   finally{ btn.disabled=false; }
 }
 var currentMode='manual';
+var settingsLoaded=false;
 var currentCreateOnly=false;
 var armPawscout=false;
 function renderMode(){
@@ -814,7 +815,7 @@ async function toggleCreateOnly(){
   if(currentMode!=='pawscout'){ setMsg('ordmsg','Create-only only applies in PawScout auto mode.','muted'); return; }
   try{
     var next=!currentCreateOnly;
-    var r=await api('/fulfil',{mode:'pawscout',createOnly:next});
+    var r=await api('/fulfil',{createOnly:next});
     if(!r.ok){ setMsg('ordmsg','Failed: '+(r.error||'unknown error'),'no'); return; }
     currentMode=r.mode; currentCreateOnly=!!r.createOnly; renderMode();
     setMsg('ordmsg',currentCreateOnly?'Create-only ON - PawScout will create CJ orders and leave them for you to pay in CJ.':'Create-only OFF - PawScout will pay CJ orders from the wallet balance.',currentCreateOnly?'muted':'ok');
@@ -846,10 +847,12 @@ async function sendTestEmail(){
 async function saveAlertEmail(){
   var b=el('savealertbtn'); var to=alertEmailVal();
   if(to&&to.indexOf('@')<0){ setMsg('ordmsg','Enter a valid email (or clear it to disable alerts).','no'); return; }
+  if(!settingsLoaded){ setMsg('ordmsg','Press Refresh first, so the saved address is loaded before you change it.','no'); return; }
   b.disabled=true;
   try{
-    var r=await api('/fulfil',{mode:currentMode,alertEmail:to});
+    var r=await api('/fulfil',{alertEmail:to});
     if(!r.ok){ setMsg('ordmsg','Failed: '+(r.error||'unknown'),'no'); return; }
+    currentMode=r.mode; currentCreateOnly=!!r.createOnly; renderMode();
     setMsg('ordmsg',to?('Alert email saved - PawScout will notify '+to+' on each CJ order awaiting payment.'):'Alert email cleared - no awaiting-payment emails will be sent.','ok');
   }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }
   finally{ b.disabled=false; }
@@ -944,8 +947,9 @@ async function loadOrders(){
     var r=await api('/orders',{});
     if(!r.ok){ setMsg('ordmsg','Failed: '+(r.error||'unknown error'),'no'); return; }
     currentMode=r.mode||'manual'; currentCreateOnly=!!r.createOnly; renderMode();
+    settingsLoaded=true;
     renderHookLine(r.hooks||null);
-    if(r.alertEmail&&el('alertemail')) el('alertemail').value=r.alertEmail;
+    if(el('alertemail')) el('alertemail').value=r.alertEmail||'';
     var sel=r.invoiceSeller||null;
     if(sel&&el('invname')){ el('invname').value=sel.name||''; el('invemail').value=sel.email||''; el('invaddr').value=sel.address||''; }
     var list=el('ordlist');

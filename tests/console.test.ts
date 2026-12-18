@@ -1499,6 +1499,27 @@ describe('consolePage', () => {
     expect(scripts).toContain("ibxSelectedId!==null&&ibxDraftEdited()&&ibxSwitchArmedId!=='suppliers'");
     expect(scripts).toContain("ibxSwitchArmedId='suppliers'");
   });
+
+  // 2026-12-17 (F21): "Save alert email" sent the page's own idea of the mode,
+  // which is Manual until Refresh has been pressed, and so switched the live
+  // mode. The box also shipped with a hard-coded address, which the same press
+  // wrote over the stored one. A setting is saved by itself, and only after the
+  // stored value has been loaded.
+  it('Save alert email and Create-only each send their own setting and never the mode', async () => {
+    const html = await consolePage('test-api-key').text();
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    expect(scripts).toContain("api('/fulfil',{alertEmail:to})");
+    expect(scripts).toContain("api('/fulfil',{createOnly:next})");
+    expect(scripts).not.toContain('mode:currentMode');
+  });
+  it('the alert email box ships empty and is not saved before the stored address is loaded', async () => {
+    const html = await consolePage('test-api-key').text();
+    expect(html).toMatch(/<input id="alertemail"[^>]*value=""/);
+    expect(html).not.toMatch(/<input id="alertemail"[^>]*@/);
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    expect(scripts).toContain('var settingsLoaded=false;');
+    expect(scripts).toContain('Press Refresh first, so the saved address is loaded before you change it.');
+  });
 });
 
 describe('inbox supplier results', () => {
