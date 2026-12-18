@@ -268,7 +268,73 @@ What the labels mean:
 | `supplier-order-deleted` | Delete at CJ was pressed on this cancelled order, CJ accepted the delete, and reading it back showed that same order as `TRASH` or `CANCELLED` (the detail names the supplier order's id). |
 | `supplier-delete-unconfirmed` | Delete at CJ was pressed and CJ accepted the delete, but reading it back did not show the order gone. The detail names the supplier order's id and what was seen: `still CREATED` (or another status), `not found`, `answered as another order`, or `read-back failed`. Check the order in CJ's dashboard. |
 | `supplier-order-gone` | Delete at CJ was pressed, and CJ already showed this order as `TRASH` or `CANCELLED`, so nothing was sent. The detail names the supplier order's id and the status CJ showed. |
+| `money-read` | PawScout read this order's money from Shopify and CJ and worked out its profit sum, or says why it could not. Written again only when the sum or Shopify's fraud verdict changes. Shown only: nothing acts on it. |
 | `error` | Something failed; the detail says what. This can also record that an alert was given up on after repeated failures (see below). |
+
+## The money line on each order
+
+Under each order's status in the console's orders list there is one grey line
+about the order's money. It is shown only: nothing in PawScout acts on it. It
+does not hold, cancel, refund or email anything, and no setting changes how it
+reads. It covers orders made in the last 45 days.
+
+An example: `Profit GBP 11.06 (paid 24.99, tax 0.00, CJ 13.31, fee 0.62 estimated) on CJ's quote`, followed by the Shopify fraud verdict.
+
+- **Profit** is what the order earned on its own: what the customer paid, minus
+  the tax, minus what CJ charges for the goods and their delivery, minus
+  Shopify's payment fee, minus any partner commission. A refund is shown
+  as a separate part of the line. If the profit is under the minimum
+  (GBP 3), the line says so.
+- **paid** and **tax** come from Shopify. **CJ** is the goods plus their
+  delivery. **fee** is Shopify's own payment fee for the order.
+- **fee estimated** means Shopify has recorded no fee for the payment yet, so
+  PawScout used its usual rate for card fees instead.
+- **On CJ's quote** means CJ has no bill yet. PawScout used last night's stored
+  item price from its copy of CJ's catalogue, and the delivery quote taken when
+  the order was checked, plus 10%. **On CJ's bill** means CJ holds an order for
+  it, and PawScout used CJ's own total.
+- **Shopify fraud verdict** is Shopify's own recommendation for the order,
+  exactly as Shopify gave it. It says "none given" when Shopify gave none.
+
+How to read the "on CJ" part:
+
+- "On CJ's quote" needs the product to be in PawScout's stored copy of CJ's
+  catalogue. When it is not, the line reads "not worked out: no CJ cost yet"
+  until a CJ order exists for it and its bill has been read. A later part will
+  read the price live.
+- "On CJ's bill" is used once CJ holds an order for it. A bill of a CJ order
+  that was deleted or cancelled is never used. If CJ cannot be reached, the
+  last bill read is used only when it belongs to the same CJ order and that
+  order was not deleted since.
+
+"Not worked out: ..." means PawScout would rather show no figure than a wrong
+one. The reasons it can give are:
+
+- `no CJ cost yet`: neither a CJ quote nor a usable CJ bill is available yet.
+- `no CJ item price`: the CJ price for the goods is missing or is not above zero.
+- `no CJ delivery figure`: CJ's delivery figure is missing or cannot be right
+  (for a quote on a trip that crosses countries, a delivery of zero).
+- `no exchange rate`: the dollar to pound rate is missing or not above zero.
+- `no paid amount`: Shopify's paid amount is missing or below zero.
+- `a setting cannot be right`: a fee rate, margin or minimum is not a number of
+  zero or more.
+- `a money figure cannot be right`: the tax, duties, refund, commission or
+  Shopify's fee is not a number of zero or more.
+- `Shopify could not be read`: Shopify did not answer. PawScout tries again in
+  an hour.
+
+Each order is read again from time to time until both sides are settled:
+Shopify has recorded its fee (or the order is more than 48 hours old), and
+CJ's bill is paid or the order is finished. An order with no CJ order is
+settled once it is cancelled. The first two hours it is read every 15 minutes,
+then every 6 hours. It is no longer read once it is more than 45 days old.
+Each run reads at most 5 orders.
+
+To see the stored rows yourself, this read shows them. It only reads:
+
+```
+npx wrangler d1 execute pawscout --remote --json --command "SELECT shopify_order_id, sum_json, cj_bill_json, json_extract(facts_json,'$.fee') AS fee, json_extract(facts_json,'$.verdict') AS verdict, attempts, done FROM order_money"
+```
 
 ## Checking that order events are reaching PawScout
 

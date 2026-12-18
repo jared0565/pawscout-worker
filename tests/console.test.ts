@@ -1908,3 +1908,11 @@ describe('AI models card', () => {
     expect(down.options.at(-1).textContent).toBe('medium (saved)');
   });
 });
+
+// 2026-12-17 (order flow part 1a): each order row prints the money line the
+// server built (src/order-money.ts, moneyRowText). Shown only.
+it('order rows print the money line the server sends, escaped', async () => {
+  const html = await consolePage('test-api-key').text();
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+  expect(scripts).toContain('esc(o.moneyText)');
+});
