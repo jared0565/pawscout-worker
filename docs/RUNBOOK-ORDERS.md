@@ -280,9 +280,8 @@ but three pricing settings feed it: the exchange rate from dollars to pounds,
 the safety margin added to that rate, and the card fee rate. It covers orders
 made in the last 45 days.
 
-"Shown only" is about this line. The fraud hold works exactly as before: when
-Shopify's fraud check flags an order, PawScout still holds it (see "Hold
-reasons" above).
+"Shown only" is about this line. The fraud holds work exactly as before
+(`high-risk` and `medium-risk-value` under "Hold reasons" above).
 
 An example: `Profit GBP 11.06 (paid 24.99, tax 0.00, CJ 13.31, fee 0.62 estimated) on CJ's quote · Shopify fraud verdict: ACCEPT · read 2026-12-17 12:00 UTC · shown only, nothing acts on this yet`.
 
@@ -316,9 +315,10 @@ How to read the "on CJ" part:
   fulfilment mode is PawScout auto (never in Manual mode), only for an order
   that is queued and whose wait of an hour after PawScout received it as paid
   has passed, never for an order on hold, and only after the check against
-  Shopify has passed and every line has been matched to a CJ product in stock,
-  all shipping from one country. So most new orders,
-  and every held order, read "not worked out: no CJ cost yet" at first. That
+  Shopify has passed, every line has been matched to a CJ product, all
+  shipping from one country, and CJ has quoted a delivery for the basket. So
+  most new orders, and every held order, read "not worked out: no CJ cost
+  yet" at first. That
   is expected and is not a fault. A later part is planned to read the price
   live.
 - "On CJ's bill" is used once CJ holds an order for it. A bill with no usable
