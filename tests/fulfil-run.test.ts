@@ -554,15 +554,26 @@ describe('pollTracking', () => {
     expect(await store.getOrder('O1')).toMatchObject({ status: 'fulfilled', tracking_number: 'TRK1' });
   });
 
-  it('uses CJ\'s own tracking url when present (not the 17track fallback)', async () => {
+  it('uses the carrier\'s tracking link the supplier returned (not the 17track fallback)', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await store.insertOrderIfNew({ shopifyOrderId: 'O3', orderName: '#3', totalPrice: 15, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'submitted', holdReasons: [], addressJson: null, lineItemsJson: null, fulfilAfter: null });
     await store.updateOrder('O3', { cj_order_id: 'CJORD-O3' });
-    const cj = fakeCj({ create: [], pay: [] }, { getOrderDetail: async (id: string) => ({ orderId: id, orderNum: '', trackNumber: 'TRK9', trackUrl: 'https://track.cj.example/TRK9', logisticName: 'CJPacket', status: 'shipped' }) });
+    const cj = fakeCj({ create: [], pay: [] }, { getOrderDetail: async (id: string) => ({ orderId: id, orderNum: '', trackNumber: 'TRK9', trackUrl: 'https://track.carrier.example/TRK9', logisticName: 'CJPacket', status: 'shipped' }) });
     const calls: { q: string; v?: any }[] = [];
     await pollTracking(store, cj, fulfilAdmin(calls));
     const fulfil = calls.find((c) => c.q.includes('fulfillmentCreate('));
-    expect(fulfil!.v.f.trackingInfo.url).toBe('https://track.cj.example/TRK9');
+    expect(fulfil!.v.f.trackingInfo.url).toBe('https://track.carrier.example/TRK9');
+    expect(fulfil!.v.f.trackingInfo.company).toBeUndefined();
+  });
+
+  it('never writes the supplier\'s channel name as the carrier, whatever it is called', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.insertOrderIfNew({ shopifyOrderId: 'O5', orderName: '#5', totalPrice: 15, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'submitted', holdReasons: [], addressJson: null, lineItemsJson: null, fulfilAfter: null });
+    await store.updateOrder('O5', { cj_order_id: 'CJORD-O5' });
+    const cj = fakeCj({ create: [], pay: [] }, { getOrderDetail: async (id: string) => ({ orderId: id, orderNum: '', trackNumber: 'TRK9', trackUrl: '', logisticName: 'USPS+', status: 'shipped' }) });
+    const calls: { q: string; v?: any }[] = [];
+    await pollTracking(store, cj, fulfilAdmin(calls));
+    const fulfil = calls.find((c) => c.q.includes('fulfillmentCreate('));
     expect(fulfil!.v.f.trackingInfo.company).toBeUndefined();
   });
 

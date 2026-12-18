@@ -28,10 +28,10 @@ describe('customerTrackingUrl', () => {
     expect(customerTrackingUrl(' qp343982701gb ', '')).toBe(RM('QP343982701GB'));
   });
 
-  it('keeps the supplier link for any other number', () => {
-    expect(customerTrackingUrl('TRK9', 'https://track.cj.example/TRK9')).toBe('https://track.cj.example/TRK9');
+  it('keeps a carrier link the supplier returned, for any other number', () => {
+    expect(customerTrackingUrl('TRK9', 'https://track.carrier.example/TRK9')).toBe('https://track.carrier.example/TRK9');
     // an S10 number from another country is not Royal Mail's
-    expect(customerTrackingUrl('LX123456789CN', 'https://track.cj.example/LX')).toBe('https://track.cj.example/LX');
+    expect(customerTrackingUrl('LX123456789CN', 'https://track.carrier.example/LX')).toBe('https://track.carrier.example/LX');
   });
 
   it('falls back to a 17track lookup when there is no usable supplier link', () => {
@@ -74,12 +74,19 @@ describe('the supplier never reaches a customer', () => {
     expect(namesSupplier(null)).toBe(false);
     expect(isSupplierLink('https://www.cjpacket.com/?trackingNumber=TRK1')).toBe(true);
     expect(isSupplierLink('https://cjdropshipping.com/track/TRK1')).toBe(true);
-    expect(isSupplierLink('https://track.cj.example/TRK9')).toBe(false);
+    expect(isSupplierLink('https://track.cj.example/TRK9')).toBe(true);
+    expect(isSupplierLink('https://cjpacket.com./x')).toBe(true);
+    expect(isSupplierLink('https://CJPACKET.COM/x')).toBe(true);
     expect(isSupplierLink('https://www.royalmail.com/track-your-item')).toBe(false);
+    expect(isSupplierLink('https://track.carrier.example/cjpacket')).toBe(false);
+    expect(isSupplierLink('https://t.17track.net/en#nums=CJ123')).toBe(false);
+    expect(isSupplierLink('not a link')).toBe(false);
+    expect(isSupplierLink('')).toBe(false);
     expect(isSupplierLink(null)).toBe(false);
   });
   it('never hands a customer a link on a CJ address', () => {
     expect(customerTrackingUrl('TRK1', 'https://www.cjpacket.com/?trackingNumber=TRK1')).toBe('https://t.17track.net/en#nums=TRK1');
     expect(customerTrackingUrl('QP343982701GB', 'https://www.cjpacket.com/?trackingNumber=QP343982701GB')).toBe(RM('QP343982701GB'));
+    expect(customerTrackingUrl('TRK9', 'https://track.cj.example/TRK9')).toBe('https://t.17track.net/en#nums=TRK9');
   });
 });

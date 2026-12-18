@@ -846,8 +846,8 @@ async function sendTestEmail(){
 }
 async function saveAlertEmail(){
   var b=el('savealertbtn'); var to=alertEmailVal();
-  if(to&&to.indexOf('@')<0){ setMsg('ordmsg','Enter a valid email (or clear it to disable alerts).','no'); return; }
   if(!settingsLoaded){ setMsg('ordmsg','Press Refresh first, so the saved address is loaded before you change it.','no'); return; }
+  if(to&&to.indexOf('@')<0){ setMsg('ordmsg','Enter a valid email (or clear it to disable alerts).','no'); return; }
   b.disabled=true;
   try{
     var r=await api('/fulfil',{alertEmail:to});
@@ -947,11 +947,11 @@ async function loadOrders(){
     var r=await api('/orders',{});
     if(!r.ok){ setMsg('ordmsg','Failed: '+(r.error||'unknown error'),'no'); return; }
     currentMode=r.mode||'manual'; currentCreateOnly=!!r.createOnly; renderMode();
-    settingsLoaded=true;
     renderHookLine(r.hooks||null);
     if(el('alertemail')) el('alertemail').value=r.alertEmail||'';
     var sel=r.invoiceSeller||null;
     if(sel&&el('invname')){ el('invname').value=sel.name||''; el('invemail').value=sel.email||''; el('invaddr').value=sel.address||''; }
+    settingsLoaded=true;
     var list=el('ordlist');
     var awaiting=ordersAwaitingOwnerPayment(r.orders);
     var banner=el('awaitbanner');
@@ -1470,6 +1470,7 @@ loadContent();
 pfLoad();
 loadSystemStates();
 loadLlmUsage();
+loadOrders();
 ${routerJs}</script>
 </body></html>`;
   // no-store: the console is a single server-rendered page that changes every

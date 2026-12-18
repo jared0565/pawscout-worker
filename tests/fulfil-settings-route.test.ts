@@ -87,19 +87,19 @@ describe('POST /api/fulfil keeps every setting it was not asked to change', () =
 
   it('the Create-only toggle changes createOnly and nothing else', async () => {
     await seed();
-    expect((await post({ mode: 'pawscout', createOnly: false })).status).toBe(200);
-    expect(await storedFulfil()).toEqual({ ...LIVE, mode: 'pawscout', createOnly: false });
+    expect((await post({ createOnly: false })).status).toBe(200);
+    expect(await storedFulfil()).toEqual({ ...LIVE, createOnly: false });
   });
 
   it('saving a new alert email changes only the alert email', async () => {
     await seed();
-    expect((await post({ mode: 'manual', alertEmail: ' owner@example.com ' })).status).toBe(200);
+    expect((await post({ alertEmail: ' owner@example.com ' })).status).toBe(200);
     expect(await storedFulfil()).toEqual({ ...LIVE, alertEmail: 'owner@example.com' });
   });
 
   it('clearing the alert email removes that key and keeps the rest', async () => {
     await seed();
-    expect((await post({ mode: 'manual', alertEmail: '' })).status).toBe(200);
+    expect((await post({ alertEmail: '' })).status).toBe(200);
     const { alertEmail: _cleared, ...rest } = LIVE;
     expect(await storedFulfil()).toEqual(rest);
   });
@@ -130,7 +130,34 @@ describe('POST /api/fulfil keeps every setting it was not asked to change', () =
   it('a refused request writes nothing', async () => {
     await seed();
     expect((await post({ mode: 'auto' })).status).toBe(400);
-    expect((await post({ mode: 'manual', alertEmail: 'not-an-email' })).status).toBe(400);
+    expect((await post({ alertEmail: 'not-an-email' })).status).toBe(400);
+    expect(await storedFulfil()).toEqual(LIVE);
+  });
+
+  it('a request that names more than one setting is refused and writes nothing', async () => {
+    await seed();
+    const out = { ok: false, error: 'This page is out of date. Reload it and try again.' };
+    for (const body of [
+      { mode: 'manual', alertEmail: 'x@example.com' },
+      { mode: 'pawscout', createOnly: false },
+      { createOnly: false, alertEmail: 'x@example.com' },
+    ]) {
+      const res = await post(body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual(out);
+    }
+    expect(await storedFulfil()).toEqual(LIVE);
+  });
+
+  it('a setting of the wrong type is refused and writes nothing', async () => {
+    await seed();
+    for (const body of [{ createOnly: null }, { createOnly: 'false' }]) {
+      const res = await post(body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ ok: false, error: 'Bad createOnly' });
+    }
+    expect((await post({ alertEmail: null })).status).toBe(400);
+    expect((await post({ alertEmail: 5 })).status).toBe(400);
     expect(await storedFulfil()).toEqual(LIVE);
   });
 });

@@ -19,6 +19,9 @@
  * its web addresses are never given to a customer (owner's standing rule; F20
  * in the order-flow spec). A real carrier name a hand fulfilment stored always
  * wins; only an empty name, or one naming the supplier, is replaced or dropped.
+ * A link is the supplier's when its host (lower-cased, one trailing dot removed)
+ * contains "cj", the same fail-closed reach as the name rule; the path and the
+ * query are never looked at.
  *
  * Known limit: the GB rule rests on one live parcel.
  */
@@ -35,11 +38,11 @@ export function namesSupplier(text: string | null | undefined): boolean {
   return /cj/i.test(String(text ?? ''));
 }
 
-/** True when the link's host is the supplier's (cjpacket.com or cjdropshipping.com, or a subdomain). */
+/** True when the link's host (lower-cased, one trailing dot removed) contains "cj". Never throws. */
 export function isSupplierLink(url: string | null | undefined): boolean {
   try {
-    const host = new URL(String(url ?? '').trim()).hostname.toLowerCase();
-    return ['cjpacket.com', 'cjdropshipping.com'].some((d) => host === d || host.endsWith(`.${d}`));
+    const host = new URL(String(url ?? '').trim()).hostname.toLowerCase().replace(/\.$/, '');
+    return host.includes('cj');
   } catch {
     return false;
   }

@@ -78,7 +78,8 @@ Two faults in the same button. (a) `saveAlertEmail` sends `mode: currentMode`, a
 - Test: `tests/fulfil-settings-route.test.ts`, `tests/console.test.ts`
 
 **Interfaces:**
-- Produces: `POST /api/fulfil` accepts a body with any of `mode`, `createOnly`, `alertEmail`. A key left out keeps its stored value. Answers `{ ok: true, mode, createOnly, alertEmail }` as today.
+- Produces: `POST /api/fulfil` accepts a body with exactly one of `mode`, `createOnly`, `alertEmail`. A key left out keeps its stored value. Answers `{ ok: true, mode, createOnly, alertEmail }` as today.
+- Changed on 2026-12-18 by the whole-branch review of pull request 37 (the steps below were written for "any of"): a body that names more than one of the three is refused with 400 `This page is out of date. Reload it and try again.`, because only a console tab left open from before the deploy sends two together, and that tab still carries the fault. `createOnly` must be a boolean and `alertEmail` a string when sent. The page loads the Orders card's settings when it opens, as every other card does, and the "Press Refresh first" guard stays as the fallback.
 
 - [ ] **Step 1: Write the route tests** in `tests/fulfil-settings-route.test.ts`, inside the existing top-level `describe`, using its `seed`, `post` and `storedFulfil` helpers. All three fail today. A mode that is sent and is not one of the three is already refused, and the file's existing test `a refused request writes nothing` already pins that; it must keep passing and is not duplicated.
 
@@ -185,7 +186,7 @@ Today `pollTracking` writes CJ's channel name (for example "CJPacket Special lin
 **Interfaces:**
 - Produces, in `src/tracking-link.ts`:
   - `namesSupplier(text: string | null | undefined): boolean`: true when the text contains `cj` in any case.
-  - `isSupplierLink(url: string | null | undefined): boolean`: true when the link's host is `cjpacket.com` or `cjdropshipping.com`, or a subdomain of either.
+  - `isSupplierLink(url: string | null | undefined): boolean`: true when the link's host contains `cj` in any case (a trailing dot on the host is ignored). Changed on 2026-12-18 by the whole-branch review of pull request 37: the first version named two hosts (`cjpacket.com`, `cjdropshipping.com`) and so let any other supplier host through, while the name rule already dropped anything containing `cj`. Both rules now fail the same, safe way. The test values in Step 1 that used a host containing `cj` as a customer-safe link were changed to match.
   - `customerCarrierName(trackNumber: string | null | undefined, storedCompany?: string | null): string`: `storedCompany` trimmed, when it is not empty and `namesSupplier` is false (a real carrier a hand fulfilment stored always wins: Parcelforce also issues numbers ending GB); otherwise `'Royal Mail'` for a Royal Mail number; otherwise `''`.
   - `customerTrackingUrl` (same signature): a link for which `isSupplierLink` is true is treated as no link.
 
@@ -221,7 +222,10 @@ describe('the supplier never reaches a customer', () => {
     expect(namesSupplier(null)).toBe(false);
     expect(isSupplierLink('https://www.cjpacket.com/?trackingNumber=TRK1')).toBe(true);
     expect(isSupplierLink('https://cjdropshipping.com/track/TRK1')).toBe(true);
-    expect(isSupplierLink('https://track.cj.example/TRK9')).toBe(false);
+    expect(isSupplierLink('https://track.cj.example/TRK9')).toBe(true);
+    expect(isSupplierLink('https://cjpacket.com./x')).toBe(true);
+    expect(isSupplierLink('https://track.carrier.example/cjpacket')).toBe(false);
+    expect(isSupplierLink('not a link')).toBe(false);
     expect(isSupplierLink('https://www.royalmail.com/track-your-item')).toBe(false);
     expect(isSupplierLink(null)).toBe(false);
   });
