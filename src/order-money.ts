@@ -42,6 +42,8 @@ export interface MoneyView { sum: ProfitSum | null; why: string | null; verdict:
 
 const pence = (n: number) => Math.round(n * 100);
 const money = (n: number) => n.toFixed(2);
+/** A finite number of zero or more; anything else (NaN, Infinity, negative, undefined) cannot be right. */
+const sound = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 
 /** The three constants (minimum profit, delivery margin, fixed fee) become settings later. */
 export function moneySettings(cfg: TenantConfig): MoneySettings {
@@ -60,8 +62,12 @@ export function profitSum(facts: MoneyFacts, cost: CjCost, commission: number, s
   if (!Number.isFinite(cost.deliveryUsd) || cost.deliveryUsd < 0 || (cost.deliveryUsd === 0 && cost.basis === 'quote' && !cost.domestic)) {
     return { ok: false, why: 'no CJ delivery figure' };
   }
-  if (!(s.usdToShop > 0)) return { ok: false, why: 'no exchange rate' };
+  if (!Number.isFinite(s.usdToShop) || !(s.usdToShop > 0)) return { ok: false, why: 'no exchange rate' };
   if (!Number.isFinite(facts.paid) || facts.paid < 0) return { ok: false, why: 'no paid amount' };
+  if (![s.feeRate, s.feeFixed, s.deliveryMarginPct, s.minProfit].every(sound)) return { ok: false, why: 'a setting cannot be right' };
+  if (![facts.tax, facts.duties, facts.refunded, commission].every(sound) || (facts.fee !== null && !sound(facts.fee))) {
+    return { ok: false, why: 'a money figure cannot be right' };
+  }
 
   const margin = cost.basis === 'quote' ? 1 + s.deliveryMarginPct / 100 : 1;
   const paid = pence(facts.paid);
@@ -115,7 +121,7 @@ export function moneyRowText(view: MoneyView | null): string {
     if (sum.refunded > 0) parts.push(`refunded ${money(sum.refunded)}`);
     if (!sum.passes) parts.push(`BELOW the minimum of GBP ${money(sum.minimum)}`);
   } else {
-    parts.push(`Profit not worked out: ${view.why ?? ''}`);
+    parts.push(view.why ? `Profit not worked out: ${view.why}` : 'Profit not worked out yet');
   }
   const verdict = view.verdict ?? (view.readAt === null ? 'not read yet' : 'none given');
   parts.push(`Shopify fraud verdict: ${verdict}`);

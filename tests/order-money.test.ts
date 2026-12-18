@@ -44,6 +44,30 @@ describe('profitSum', () => {
     expect(profitSum(facts(), { ...QUOTE, deliveryUsd: 0, domestic: true }, 0, S)).toMatchObject({ ok: true, sum: { cjDelivery: 0 } });
     expect(profitSum(facts(), { ...QUOTE, deliveryUsd: 0, basis: 'bill' }, 0, S)).toMatchObject({ ok: true, sum: { cjDelivery: 0 } });
   });
+  it('a figure or a setting that cannot be right is no answer, never a pass and never a fail', () => {
+    const figure = { ok: false, why: 'a money figure cannot be right' };
+    const setting = { ok: false, why: 'a setting cannot be right' };
+    for (const bad of [NaN, Infinity, -0.01]) {
+      expect(profitSum(facts({ tax: bad }), QUOTE, 0, S)).toEqual(figure);
+      expect(profitSum(facts({ duties: bad }), QUOTE, 0, S)).toEqual(figure);
+      expect(profitSum(facts({ refunded: bad }), QUOTE, 0, S)).toEqual(figure);
+      expect(profitSum(facts({ fee: bad }), QUOTE, 0, S)).toEqual(figure);
+      expect(profitSum(facts(), QUOTE, bad, S)).toEqual(figure);
+      expect(profitSum(facts(), QUOTE, 0, { ...S, feeRate: bad })).toEqual(setting);
+      expect(profitSum(facts(), QUOTE, 0, { ...S, feeFixed: bad })).toEqual(setting);
+      expect(profitSum(facts(), QUOTE, 0, { ...S, deliveryMarginPct: bad })).toEqual(setting);
+      expect(profitSum(facts(), QUOTE, 0, { ...S, minProfit: bad })).toEqual(setting);
+    }
+    expect(profitSum(facts({ tax: undefined as unknown as number }), QUOTE, 0, S)).toEqual(figure);
+    expect(profitSum(facts(), QUOTE, 0, { ...S, usdToShop: Infinity })).toEqual({ ok: false, why: 'no exchange rate' });
+    expect(profitSum(facts(), QUOTE, 0, { ...S, usdToShop: NaN })).toEqual({ ok: false, why: 'no exchange rate' });
+    expect(profitSum(facts({ paid: Infinity }), QUOTE, 0, S)).toEqual({ ok: false, why: 'no paid amount' });
+    expect(profitSum(facts(), { ...QUOTE, itemsUsd: Infinity }, 0, S)).toEqual({ ok: false, why: 'no CJ item price' });
+    expect(profitSum(facts(), { ...QUOTE, deliveryUsd: Infinity }, 0, S)).toEqual({ ok: false, why: 'no CJ delivery figure' });
+  });
+  it('a minimum of zero and a margin of zero are allowed', () => {
+    expect(profitSum(facts(), QUOTE, 0, { ...S, minProfit: 0, deliveryMarginPct: 0 })).toMatchObject({ ok: true, sum: { cjDelivery: 4.73, minimum: 0, passes: true } });
+  });
   it('a partly refunded order is judged on what is paid now, and carries the refund', () => {
     expect(profitSum(facts({ paid: 19.99, refunded: 5 }), QUOTE, 0, S)).toMatchObject({ ok: true, sum: { paid: 19.99, refunded: 5, fee: 0.5, profit: 6.18 } });
   });
@@ -80,6 +104,9 @@ describe('moneyRowText', () => {
   it('shows duties, commission and a refund when there are any, so the figures add up', () => {
     const full: ProfitSum = { ...SUM, tax: 4.17, duties: 2, commission: 1.25, refunded: 5, profit: 3.64 };
     expect(moneyRowText({ sum: full, why: null, verdict: 'ACCEPT', readAt: 'x' })).toBe("Profit GBP 3.64 (paid 24.99, tax 4.17, duties 2.00, CJ 13.31, fee 0.62 estimated, commission 1.25) on CJ's quote · refunded 5.00 · Shopify fraud verdict: ACCEPT" + tail);
+  });
+  it('says "not worked out yet" when there is no sum and no reason', () => {
+    expect(moneyRowText({ sum: null, why: null, verdict: null, readAt: null })).toBe('Profit not worked out yet · Shopify fraud verdict: not read yet' + tail);
   });
   it('says why there is no sum, and that Shopify has not been read yet', () => {
     expect(moneyRowText({ sum: null, why: 'Shopify could not be read', verdict: null, readAt: null })).toBe('Profit not worked out: Shopify could not be read · Shopify fraud verdict: not read yet' + tail);
