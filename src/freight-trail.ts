@@ -43,6 +43,24 @@ export function approvedFreightUsd(trail: { kind: string; detail: string | null 
   return null;
 }
 
+/** The newest freight-quoted line's route and live figure, or null when the
+ *  trail has none or the newest one cannot be read. Only the newest line
+ *  counts: an older quote is never taken in place of one that cannot be read.
+ *  Reads the two parts freightQuotedDetail writes: the line starts "XX->YY, "
+ *  and holds ": live USD n.nn via ". */
+export function quotedLiveFromTrail(trail: { kind: string; detail: string | null }[]): { from: string; to: string; liveUsd: number } | null {
+  for (let i = trail.length - 1; i >= 0; i--) {
+    const e = trail[i];
+    if (e.kind !== 'freight-quoted') continue;
+    const detail = String(e.detail ?? '');
+    const route = /^([A-Z]{2})->([A-Z]{2}), /.exec(detail);
+    const live = /: live USD (\d+(?:\.\d+)?) via /.exec(detail);
+    const n = live ? Number(live[1]) : NaN;
+    return route && Number.isFinite(n) && n >= 0 ? { from: route[1], to: route[2], liveUsd: n } : null;
+  }
+  return null;
+}
+
 const QUOTED = /^([A-Z]{2})->([A-Z]{2}), \d+ units?: live USD \d+\.\d{2} via .* \(([^()]*) days\); (?:allowed for USD \d+\.\d{2}|no synced [A-Z]{2}->[A-Z]{2} rate to compare with)$/;
 
 /** The route and channel days a freight-quoted line records, or null for any

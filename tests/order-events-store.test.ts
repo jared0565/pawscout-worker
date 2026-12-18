@@ -107,6 +107,15 @@ describe('order events (order trail)', () => {
     expect(await store.countTrailingOrderEvents('O1', 'gate-unreadable', mine)).toBe(0);
   });
 
+  it('countTrailingOrderEvents steps over a money-read line', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.addOrderEvent('O1', 'gate-unreadable', 'a');
+    await store.addOrderEvent('O1', 'gate-unreadable', 'b');
+    await store.addOrderEvent('O1', 'money-read', 'profit GBP 1.00');
+    await store.addOrderEvent('O1', 'gate-unreadable', 'c');
+    expect(await store.countTrailingOrderEvents('O1', 'gate-unreadable', 'any alert subject')).toBe(3);
+  });
+
   it('countTrailingOrderEvents still reaches the fourth guarded event when many other markers sit between them', async () => {
     const store = new TenantStore(env.DB, SHOP);
     const mine = 'Order #O1 cannot be checked against Shopify';
@@ -149,7 +158,7 @@ describe('order events (order trail)', () => {
     const removed = await store.redactOrders(['O1']);
 
     expect(removed).toBe(1);
-    expect(batches).toEqual([3]); // one batch: the orders, their trail and their sales invoices
+    expect(batches).toEqual([4]); // one batch: the orders, their trail, their money rows and their sales invoices
     expect(await store.listOrderEvents('O1')).toEqual([]);
     expect(await store.getOrder('O1')).toBeNull();
   });

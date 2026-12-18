@@ -74,6 +74,8 @@ import { runDailyMaintenance, resumeDailyMaintenance, runMarketVisibilityReconci
 import { maybeAffiliatePayoutReminder } from './affiliate-payout-reminder';
 import { debrandCatalog } from './catalog-debrand';
 import { runOrderPipeline, runOrderPipelineForShop } from './fulfil-run';
+import { moneyView } from './order-money-run';
+import { moneyRowText } from './order-money';
 import { runSyndicationSweep, ensurePack, sendChannel, runSyndicationForShop } from './syndicate/run';
 import { blotatoFromEnv } from './syndicate/blotato';
 import { parseOrderWebhook, validateOrder, FULFIL_GRACE_MINUTES } from './fulfil';
@@ -1692,12 +1694,25 @@ app.post('/api/orders', async (c) => {
   const gone = await store.supplierGoneOrderIds();
   // invoice: the sales invoice on record for the order, if one was made.
   const invoices = await listSalesInvoices(store);
-  const orders = (await store.listOrders(null, 50)).map((o) => ({
-    id: o.shopify_order_id, name: o.order_name, total: o.total_price, currency: o.currency,
-    status: o.status, holds: parseHoldReasons(o.hold_reasons), cj: o.cj_order_id, tracking: o.tracking_number,
-    ownerPaidAt: o.owner_paid_at ?? null, cjGone: gone.has(o.shopify_order_id),
-    invoice: invoices.get(o.shopify_order_id) ?? null
-  }));
+  const listed = await store.listOrders(null, 50);
+  // money: each order's stored money view (order flow part 1a, shown only), one read for all.
+  // A failed read never fails the list: every order is then shown with no money line.
+  let moneyRows: Awaited<ReturnType<TenantStore['listOrderMoney']>> = new Map();
+  try {
+    moneyRows = await store.listOrderMoney(listed.map((o) => o.shopify_order_id));
+  } catch (e) {
+    console.warn(`order money: the list could not read the money rows: ${e instanceof Error ? e.name : e === null ? 'null' : typeof e}`);
+  }
+  const orders = listed.map((o) => {
+    const money = moneyView(moneyRows.get(o.shopify_order_id));
+    return {
+      id: o.shopify_order_id, name: o.order_name, total: o.total_price, currency: o.currency,
+      status: o.status, holds: parseHoldReasons(o.hold_reasons), cj: o.cj_order_id, tracking: o.tracking_number,
+      ownerPaidAt: o.owner_paid_at ?? null, cjGone: gone.has(o.shopify_order_id),
+      invoice: invoices.get(o.shopify_order_id) ?? null,
+      money, moneyText: moneyRowText(money)
+    };
+  });
   // Webhook-subscription health (the daily stage, or the console's own
   // "Check order events" button) - null when never checked, unparseable, or
   // shaped wrong; "unknown" (unverified) reads as an explicit error rather
@@ -2569,8 +2584,10 @@ app.post('/webhooks/orders-paid', async (c) => {
       // half-done insert is told apart from a real duplicate, and the healed
       // trail is built from the STORED row only, never from this delivery's
       // own payload, so it matches whatever the successful insert actually
-      // wrote.
-      const existingTrail = await store.listOrderEvents(order.shopifyOrderId);
+      // wrote. The money observer's money-read lines are left out of that
+      // test: it reads a new order within 15 minutes, whatever the delivery
+      // managed to write.
+      const existingTrail = (await store.listOrderEvents(order.shopifyOrderId)).filter((e) => e.kind !== 'money-read');
       if (existingTrail.length === 0) {
         const storedOrder = await store.getOrder(order.shopifyOrderId);
         if (storedOrder) {

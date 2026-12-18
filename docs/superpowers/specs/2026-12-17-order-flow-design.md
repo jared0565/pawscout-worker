@@ -1318,3 +1318,42 @@ the rollback; the stored stock counts in 7.13.
 Proving "PawScout pays" (7.7). Reading Managed Markets money, which needs a
 real order from that market (7.3). The daily limit applies to automatic
 cancels only; the owner's own press is never limited.
+
+## 15. What the review of part 1a carries into part 1c
+
+Part 1a only shows the profit figure. The whole-branch review of it found
+these points. None misleads the owner badly today, and each must be settled
+before anything acts on the figure.
+
+- The shop's currency is never checked. The sum assumes pounds and a dollar
+  to pound rate. A shop in another currency must get no answer, not a figure.
+- The estimated payment fee is worked on what is paid now, so after a part
+  refund it is too low. Estimate it on what was charged.
+- A payment fee recorded in another currency is dropped and the fee is then
+  estimated. Keep what Shopify recorded, with its currency.
+- "Paid" is the order's price now, not money received. An order edited upward
+  and not yet paid for reads as paid. Read the outstanding amount and give no
+  answer when it is not zero.
+- Only the first 20 payment transactions of an order are read, and nothing
+  checks whether there were more.
+- When CJ's item and delivery amounts do not add up to its total, the total is
+  used even when it is the smaller figure. Decide this from a real CJ answer:
+  take the larger, or give no answer.
+- After CJ has answered "no such order", a later failed read can still fall
+  back to the bill stored before. Remember the "no such order" answer.
+- The delivery quote taken from the timeline is not checked against the
+  order's destination or its number of units.
+- The read queue takes the oldest orders first, five a run, with no
+  tie-breaker, and the count of attempts is never used. Under load an old
+  order's daily read can delay a new order's first read, and an order that
+  keeps failing keeps its place.
+- If an order is erased while a run holds it, the run can write its money row
+  and its timeline line again. They hold nothing personal, but nothing would
+  erase them later. Make the claim depend on the order still existing.
+- The console's "Run fulfilment" button now also waits for the money reads, a
+  few seconds at most.
+- Tests still missing: an authorisation followed by a capture, two captures, a
+  gateway named "Manual" in mixed case, a fee of exactly zero, fees in two
+  currencies, a line with no CJ product id, a stored product detail that
+  cannot be read, a stored price that is negative or not a number, and a
+  failure after the claim.

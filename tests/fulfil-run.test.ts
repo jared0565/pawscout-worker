@@ -4,6 +4,7 @@ import { processDueOrders, pollTracking, recheckUnsettledSupplierOrders, runOrde
 import { TenantStore } from '../src/tenant-store';
 import { retryOrderAlerts } from '../src/order-alert';
 import { Vault } from '../src/vault';
+import { JOB_STAMP_PIPELINE } from '../src/jobs';
 import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_INBOX, type Env, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail } from '../src/cj';
 import type { AdminGraphql } from '../src/shopify-admin';
@@ -1863,6 +1864,51 @@ describe('what still runs for a shop whose supplier credential is gone', () => {
   });
 });
 
+describe('the money step of the order run', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // See the money (part 1a) runs last, after the job stamp, inside its own
+  // guard: an observer that throws changes neither the run's result nor the
+  // stamp. The shop is empty, so no step has anything to send anywhere, and
+  // fetch is stubbed to prove it.
+  it('runs after the due orders, the tracking and the job stamp, and a failure in it changes nothing', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const vault = await Vault.fromMasterKey(env.PAWSCOUT_MASTER_KEY);
+    const dek = await vault.newTenantDek();
+    await store.upsertTenant({ accessTokenEnc: await vault.seal(dek, 'shpat_test'), dekWrapped: dek, scopes: 's' });
+    await store.seedConfig(cfg('pawscout'));
+    await store.saveFulfil(cfg('pawscout').fulfil); // seedConfig leaves the fulfil mode at its default
+
+    const seen: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('no network in this test'); });
+    vi.spyOn(TenantStore.prototype, 'getSupplierCredential').mockResolvedValue({} as Awaited<ReturnType<TenantStore['getSupplierCredential']>>);
+    const due = TenantStore.prototype.dueQueuedOrders;
+    vi.spyOn(TenantStore.prototype, 'dueQueuedOrders').mockImplementation(function (this: TenantStore, ...a: Parameters<TenantStore['dueQueuedOrders']>) { seen.push('due'); return due.apply(this, a); });
+    const list = TenantStore.prototype.listOrders;
+    vi.spyOn(TenantStore.prototype, 'listOrders').mockImplementation(function (this: TenantStore, ...a: Parameters<TenantStore['listOrders']>) { seen.push('tracking'); return list.apply(this, a); });
+    const put = TenantStore.prototype.putSearchCache;
+    vi.spyOn(TenantStore.prototype, 'putSearchCache').mockImplementation(function (this: TenantStore, ...a: Parameters<TenantStore['putSearchCache']>) {
+      if (a[0] === JOB_STAMP_PIPELINE) seen.push('stamp');
+      return put.apply(this, a);
+    });
+    vi.spyOn(TenantStore.prototype, 'ordersNeedingMoneyRead').mockImplementation(async () => { seen.push('money'); throw new Error('D1 is down'); });
+    // The observer logs the store error and returns; this makes that log line
+    // throw, so the observer itself throws and only the run's own guard stands
+    // between it and the run's result.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((msg: unknown) => {
+      if (String(msg).startsWith('order money: the orders to read could not be listed')) throw new Error('observer blew up');
+    });
+
+    const r = await runOrderPipelineForShop(env as unknown as Env, vault, SHOP);
+
+    expect(r).toEqual({ submitted: 0, awaiting: 0, held: 0, errored: 0, checked: 0, fulfilled: 0 });
+    expect(seen.filter((s, i) => s !== seen[i - 1])).toEqual(['due', 'tracking', 'stamp', 'money']);
+    expect(await store.getSearchCache(JOB_STAMP_PIPELINE)).not.toBeNull();
+    expect(warnSpy.mock.calls.map((c) => String(c[0]))).toContain(`order money observer failed for ${SHOP}: Error: observer blew up`);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('the awaiting-payment email', () => {
   const notice = (existing: boolean) => ({ shopifyOrderId: 'O1', orderName: '#O1', cjOrderId: 'CJORD-O1', total: 15, currency: 'GBP', reason: 'r', existing });
 
@@ -2946,6 +2992,32 @@ describe('live freight counter-check before the supplier order', () => {
     const alerts: { subject: string; text: string }[] = [];
     const cj = quoting(spy, [], async () => { throw new Error('CJ HTTP 502 <html>raw supplier text</html>'); });
     for (let i = 0; i < 4; i++) {
+      const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'), {
+        now: atTick(i),
+        alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+      });
+      expect(r).toMatchObject({ submitted: 0, held: 0, errored: 0 });
+    }
+    expect(spy.create).toHaveLength(0);
+    expect((await store.getOrder('O1'))?.status).toBe('queued');
+    const events = await store.listOrderEvents('O1');
+    const unread = events.filter((e) => e.kind === 'freight-unreadable');
+    expect(unread).toHaveLength(4);
+    expect(unread.every((e) => e.detail === 'quote failed')).toBe(true); // never the supplier's raw text
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].subject).toBe("Order #O1: the supplier's delivery cost could not be checked");
+    expect(alerts[0].text).toBe("Order #O1 is due, but the supplier's live delivery cost for it could not be read on the last 4 checks. Nothing has been sent to the supplier. It is retried every 15 minutes.");
+  });
+
+  it('a money line between failed quotes does not restart the count of four', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: { subject: string; text: string }[] = [];
+    const cj = quoting(spy, [], async () => { throw new Error('CJ HTTP 502 <html>raw supplier text</html>'); });
+    for (let i = 0; i < 4; i++) {
+      if (i === 2) await store.addOrderEvent('O1', 'money-read', 'profit GBP 1.00');
       const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'), {
         now: atTick(i),
         alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }

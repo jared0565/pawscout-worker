@@ -270,7 +270,19 @@ export type OrderEventKind =
   | 'awaiting-payment' | 'awaiting-payment-emailed' | 'awaiting-payment-email-failed' | 'paid'
   | 'tracking-found' | 'tracking-written' | 'tracking-write-failed'
   | 'cancel-received' | 'refund-received' | 'owner-alert-due' | 'owner-alerted' | 'owner-alert-unconfigured' | 'owner-alert-failed' | 'operator-action' | 'error'
-  | 'owner-paid' | 'owner-paid-undone' | 'supplier-order-deleted' | 'supplier-delete-unconfirmed' | 'supplier-order-gone';
+  | 'owner-paid' | 'owner-paid-undone' | 'supplier-order-deleted' | 'supplier-delete-unconfirmed' | 'supplier-order-gone'
+  | 'money-read';
+
+/** One row of order_money: what Shopify says about an order's money, what CJ
+ *  quoted and billed, and the profit sum worked out from them. The JSON
+ *  columns are stored and returned as text. */
+export interface OrderMoneyRow {
+  shop: string; shopify_order_id: string;
+  facts_json: string | null; facts_at: string | null;
+  cj_quote_json: string | null; cj_bill_json: string | null; cj_bill_at: string | null;
+  sum_json: string | null; attempts: number; next_read_at: string | null; done: number;
+  created_at: string; updated_at: string;
+}
 
 /** One append-only row of the order trail - `detail` is short plain text and
  *  must never hold a name, an address, an email or a phone number. */
@@ -810,6 +822,7 @@ export class TenantStore {
       const res = await this.db.batch([
         this.db.prepare(`DELETE FROM orders WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk),
         this.db.prepare(`DELETE FROM order_events WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk),
+        this.db.prepare(`DELETE FROM order_money WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk),
         // The sales invoice holds the customer's name, address and email.
         this.db.prepare(`DELETE FROM sales_invoices WHERE shop = ?1 AND shopify_order_id IN (${ph})`).bind(this.shop, ...chunk)
       ]);
@@ -880,6 +893,7 @@ export class TenantStore {
       this.db.prepare(`DELETE FROM supplier_register WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM orders WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM order_events WHERE shop = ?1`).bind(this.shop),
+      this.db.prepare(`DELETE FROM order_money WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM sales_invoices WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM sales_invoice_seller WHERE shop = ?1`).bind(this.shop),
       this.db.prepare(`DELETE FROM product_events WHERE shop = ?1`).bind(this.shop),
@@ -1142,6 +1156,108 @@ export class TenantStore {
     return (r.meta.changes ?? 0) > 0;
   }
 
+  // --- order money ("see the money"): one row per order, read and shown only ---
+
+  /** Orders made since `sinceIso` that have no money row, or one that is not
+   *  done and is due. Oldest first. */
+  async ordersNeedingMoneyRead(nowIso: string, sinceIso: string, limit: number): Promise<OrderRow[]> {
+    const rs = await this.db
+      .prepare(
+        `SELECT o.* FROM orders o
+         LEFT JOIN order_money m ON m.shop = o.shop AND m.shopify_order_id = o.shopify_order_id
+         WHERE o.shop = ?1 AND o.created_at >= ?2
+           AND (m.shopify_order_id IS NULL OR (m.done = 0 AND (m.next_read_at IS NULL OR m.next_read_at <= ?3)))
+         ORDER BY o.created_at ASC
+         LIMIT ?4`
+      )
+      .bind(this.shop, sinceIso, nowIso, Math.max(limit, 0))
+      .all<OrderRow>();
+    return rs.results ?? [];
+  }
+
+  /** Makes the row if it is missing, then takes the read for this caller by
+   *  moving next_read_at to `untilIso` and adding 1 to attempts, in one
+   *  statement that also checks the row is not done and is due. True only for
+   *  the caller that now owns the read. */
+  async claimOrderMoneyRead(shopifyOrderId: string, nowIso: string, untilIso: string): Promise<boolean> {
+    await this.db
+      .prepare(
+        `INSERT INTO order_money (shop, shopify_order_id, attempts, next_read_at, done, created_at, updated_at)
+         VALUES (?1, ?2, 0, NULL, 0, ?3, ?3)
+         ON CONFLICT (shop, shopify_order_id) DO NOTHING`
+      )
+      .bind(this.shop, shopifyOrderId, nowIso)
+      .run();
+    const r = await this.db
+      .prepare(
+        `UPDATE order_money SET next_read_at = ?3, attempts = attempts + 1, updated_at = ?4
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND done = 0 AND (next_read_at IS NULL OR next_read_at <= ?4)`
+      )
+      .bind(this.shop, shopifyOrderId, untilIso, nowIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /** A JSON field left out keeps its stored value. facts_at and cj_bill_at are
+   *  set to nowIso when their field is given. */
+  async saveOrderMoney(
+    shopifyOrderId: string,
+    patch: { factsJson?: string; cjQuoteJson?: string; cjBillJson?: string; sumJson?: string; nextReadAt: string | null; done: boolean },
+    nowIso: string
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `UPDATE order_money SET
+           facts_json = COALESCE(?3, facts_json),
+           facts_at = CASE WHEN ?3 IS NOT NULL THEN ?8 ELSE facts_at END,
+           cj_quote_json = COALESCE(?4, cj_quote_json),
+           cj_bill_json = COALESCE(?5, cj_bill_json),
+           cj_bill_at = CASE WHEN ?5 IS NOT NULL THEN ?8 ELSE cj_bill_at END,
+           sum_json = COALESCE(?6, sum_json),
+           next_read_at = ?7,
+           done = ?9,
+           updated_at = ?8
+         WHERE shop = ?1 AND shopify_order_id = ?2`
+      )
+      .bind(this.shop, shopifyOrderId, patch.factsJson ?? null, patch.cjQuoteJson ?? null, patch.cjBillJson ?? null, patch.sumJson ?? null, patch.nextReadAt, nowIso, patch.done ? 1 : 0)
+      .run();
+  }
+
+  async getOrderMoney(shopifyOrderId: string): Promise<OrderMoneyRow | null> {
+    return this.db
+      .prepare(`SELECT * FROM order_money WHERE shop = ?1 AND shopify_order_id = ?2`)
+      .bind(this.shop, shopifyOrderId)
+      .first<OrderMoneyRow>();
+  }
+
+  /** The money rows of these orders, by order id (this shop only). */
+  async listOrderMoney(shopifyOrderIds: string[]): Promise<Map<string, OrderMoneyRow>> {
+    const out = new Map<string, OrderMoneyRow>();
+    // D1 allows 100 bound parameters a statement and one is the shop.
+    for (let i = 0; i < shopifyOrderIds.length; i += 50) {
+      const chunk = shopifyOrderIds.slice(i, i + 50);
+      const ph = chunk.map((_, j) => `?${j + 2}`).join(',');
+      const rs = await this.db
+        .prepare(`SELECT * FROM order_money WHERE shop = ?1 AND shopify_order_id IN (${ph})`)
+        .bind(this.shop, ...chunk)
+        .all<OrderMoneyRow>();
+      for (const row of rs.results ?? []) out.set(row.shopify_order_id, row);
+    }
+    return out;
+  }
+
+  /** SUM(commission_gbp) over affiliate_orders rows for this order with
+   *  eligible = 1; 0 when there is none. The order is the bare number the
+   *  orders table keeps; the ledger's writer (attributeAffiliateOrders) keeps
+   *  Shopify's global id, gid://shopify/Order/<number>, so both forms match. */
+  async affiliateCommissionForOrder(shopifyOrderId: string): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT SUM(commission_gbp) AS total FROM affiliate_orders WHERE shop = ?1 AND shopify_order_id IN (?2, 'gid://shopify/Order/' || ?2) AND eligible = 1`)
+      .bind(this.shop, shopifyOrderId)
+      .first<{ total: number | null }>();
+    return Math.round((row?.total ?? 0) * 100) / 100;
+  }
+
   /** Rows that hold a supplier order and are not settled: cj_order_id is not
    *  null and status is awaiting-payment, held or error. Oldest first
    *  (created_at, then shopify_order_id) so a paged reader can rotate through
@@ -1319,6 +1435,7 @@ export class TenantStore {
     let n = 0;
     for (const row of rs.results ?? []) {
       if (row.kind === kind) n++;
+      else if (row.kind === 'money-read') continue;
       else if (!isOtherAlertMarker(row, guardedSubject)) break;
     }
     return n;
