@@ -33,25 +33,30 @@ const pence = (n: number) => Math.round(n * 100);
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** When an order's money should be read next, or that there is nothing more
- *  to learn. */
+/** When an order's money should be read next. It is done only past the
+ *  look-back: a settled order is still read once a day, so a refund, a late
+ *  fee or a commission change shows within a day. `billRead` means a bill
+ *  with a usable figure, or of a deleted or cancelled CJ order, was used. */
 export function nextMoneyRead(i: { ageHours: number; status: OrderRow['status']; hasCjOrder: boolean; feeRecorded: boolean; billRead: boolean; billPaid: boolean }): { done: true } | { done: false; afterMinutes: number } {
   if (i.ageHours > MONEY_LOOKBACK_DAYS * 24) return { done: true };
   const feeSettled = i.feeRecorded || i.ageHours > 48;
   const cjSettled = i.hasCjOrder
     ? i.billRead && (i.billPaid || i.status === 'fulfilled' || i.status === 'cancelled')
     : i.status === 'cancelled';
-  if (feeSettled && cjSettled) return { done: true };
+  if (feeSettled && cjSettled) return { done: false, afterMinutes: 1440 };
   return { done: false, afterMinutes: i.ageHours < 2 ? 15 : 360 };
 }
 
 /** The price PawScout holds for the size a line names: matched by sku, or the
- *  only size when there is just one. Null when it cannot be told. */
+ *  only size when there is just one. Null when it cannot be told, and for the
+ *  placeholder size, whose price is the product's (the low end of a range). */
 export function storedUnitPriceUsd(detail: CjDetail, sku: string): number | null {
   const variants = Array.isArray(detail?.variants) ? detail.variants : [];
-  // The matchVariant rule in src/fulfil-run.ts: by sku, else the sole size.
+  // The matchVariant rule in src/fulfil-run.ts: by sku, else the sole size;
+  // never a size with no id or the placeholder size 'default'.
   const v = (sku && variants.find((x) => x?.sku === sku)) || (variants.length === 1 ? variants[0] : undefined);
-  const price = v?.sellPriceUsd;
+  if (!v?.vid || v.vid === 'default') return null;
+  const price = v.sellPriceUsd;
   return isNum(price) && price > 0 ? price : null;
 }
 
@@ -110,12 +115,17 @@ function usableStoredBill(row: OrderMoneyRow | null, cjOrderId: string, trail: O
   };
 }
 
+/** A bill of a CJ order that was deleted or cancelled. */
+const billOfGoneOrder = (b: CjBill): boolean => {
+  const status = b.status.trim().toUpperCase();
+  return status === 'TRASH' || status === 'CANCELLED';
+};
+
 /** What CJ charges, from its bill. Null for a deleted or cancelled CJ order,
  *  and for a bill without a figure that can be used. A figure CJ did not send
  *  is null and is never read as 0. */
 function billCost(b: CjBill): CjCost | null {
-  const status = b.status.trim().toUpperCase();
-  if (status === 'TRASH' || status === 'CANCELLED') return null;
+  if (billOfGoneOrder(b)) return null;
   const split = isNum(b.itemsUsd) && isNum(b.deliveryUsd);
   if (isNum(b.totalUsd) && b.totalUsd > 0) {
     // CJ's total is what CJ charges: its split is used only when it adds up to it.
@@ -164,12 +174,15 @@ async function observeOne(
 
   const read = await readOrderMoney(admin, id);
   if (!read.ok) {
+    // The query asks for nothing personal, and Shopify's errors name fields, not people.
+    console.warn(`order money: Shopify read failed for order ${id}: ${read.error.slice(0, 300)}`);
     const failed: SumResult = { ok: false, why: 'Shopify could not be read' };
     await store.saveOrderMoney(id, { nextReadAt: iso(now + HOUR_MS), done: false, ...(row?.sum_json ? {} : { sumJson: JSON.stringify(failed) }) }, nowIso);
     return false;
   }
   if (read.facts === null) {
-    await store.saveOrderMoney(id, { nextReadAt: null, done: true }, nowIso);
+    const gone: SumResult = { ok: false, why: 'Shopify has no such order' };
+    await store.saveOrderMoney(id, { sumJson: JSON.stringify(gone), nextReadAt: null, done: true }, nowIso);
     return true;
   }
   const facts: MoneyFacts = read.facts;
@@ -177,18 +190,30 @@ async function observeOne(
   const trail = await store.listOrderEvents(id);
   const quote = await basketQuote(store, order, trail);
 
-  // The bill used: the one read now; after a null (CJ holds no such order)
-  // none; after a throw, the stored one only when it still belongs to this
-  // CJ order (usableStoredBill). Without a CJ order, none.
+  // The bill used: the one read now, when it is the CJ order asked for (by
+  // its SD id or its numeric id); after a null, or an answer as another
+  // order, none; after a throw, the stored one only when it still belongs to
+  // this CJ order (usableStoredBill). Without a CJ order, none. The log lines
+  // never carry CJ's own text: its errors can echo an address.
   let fresh: CjBill | null = null;
   let bill: CjBill | null = null;
-  if (order.cj_order_id) {
+  const cjOrderId = order.cj_order_id;
+  if (cjOrderId) {
     await pause(CJ_CALL_GAP_MS);
+    let got: CjBill | null | undefined;
     try {
-      fresh = await cj.getOrderBill(order.cj_order_id);
-      bill = fresh;
+      got = await cj.getOrderBill(cjOrderId);
     } catch {
-      bill = usableStoredBill(row, order.cj_order_id, trail);
+      got = undefined;
+      console.warn(`order money: CJ bill read failed for order ${id}`);
+    }
+    if (got === undefined) {
+      bill = usableStoredBill(row, cjOrderId, trail);
+    } else if (got && got.cjOrderCode !== cjOrderId && got.numericId !== cjOrderId) {
+      console.warn(`order money: CJ answered as another order for order ${id}`);
+    } else {
+      fresh = got;
+      bill = got;
     }
   }
 
@@ -207,13 +232,14 @@ async function observeOne(
     status: order.status,
     hasCjOrder: !!order.cj_order_id,
     feeRecorded: facts.fee !== null,
-    billRead: bill !== null,
+    // A bill with no usable figure never settles a row.
+    billRead: bill !== null && (billCost(bill) !== null || billOfGoneOrder(bill)),
     billPaid: bill !== null && bill.paymentDate !== null,
   });
   await store.saveOrderMoney(id, {
     factsJson: JSON.stringify(facts),
     ...(quote ? { cjQuoteJson: JSON.stringify(quote) } : {}),
-    ...(fresh ? { cjBillJson: JSON.stringify({ ...fresh, forOrder: order.cj_order_id }) } : {}),
+    ...(fresh ? { cjBillJson: JSON.stringify({ ...fresh, forOrder: cjOrderId }) } : {}),
     sumJson: JSON.stringify(sum),
     nextReadAt: next.done ? null : iso(now + next.afterMinutes * MINUTE_MS),
     done: next.done,
@@ -231,11 +257,14 @@ export async function observeOrderMoney(
   const pause = opts?.pause ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const out = { read: 0, failed: 0 };
   const now = clock();
+  // These two catches can only see a store (D1) error or a bug: the Shopify
+  // read never throws, and the CJ call has its own try in observeOne. So the
+  // error's name and the start of its message are safe to log.
   let orders: OrderRow[];
   try {
     orders = await store.ordersNeedingMoneyRead(iso(now), iso(now - MONEY_LOOKBACK_DAYS * 24 * HOUR_MS), MONEY_READS_PER_RUN);
-  } catch {
-    console.warn('order money: the orders to read could not be listed');
+  } catch (e) {
+    console.warn(`order money: the orders to read could not be listed: ${errorText(e)}`);
     return out;
   }
   for (const order of orders) {
@@ -243,10 +272,16 @@ export async function observeOrderMoney(
       const r = await observeOne(store, admin, cj, cfg, order, now, pause);
       if (r === true) out.read++;
       else if (r === false) out.failed++;
-    } catch {
-      console.warn(`order money read failed for order ${order.shopify_order_id}`);
+    } catch (e) {
+      console.warn(`order money read failed for order ${order.shopify_order_id}: ${errorText(e)}`);
       out.failed++;
     }
   }
   return out;
+}
+
+/** An error's name and the first 200 characters of its message, for a log
+ *  line; for anything thrown that is not an Error, only its type. Never throws. */
+export function errorText(e: unknown): string {
+  return e instanceof Error ? `${e.name}: ${e.message.slice(0, 200)}` : `a thrown ${e === null ? 'null' : typeof e}`;
 }

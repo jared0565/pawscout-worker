@@ -1,14 +1,19 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore, type OrderMoneyRow } from '../src/tenant-store';
 import { observeOrderMoney, moneyView, nextMoneyRead, storedUnitPriceUsd } from '../src/order-money-run';
 import { moneyRowText } from '../src/order-money';
 import { freightQuotedDetail, quotedLiveFromTrail } from '../src/freight-trail';
+import { attributeAffiliateOrders } from '../src/affiliate-attribution';
 import type { AdminGraphql } from '../src/shopify-admin';
 import type { CjDetail } from '../src/cj';
 import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_INBOX, type TenantConfig } from '../src/types';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
+afterEach(() => { vi.restoreAllMocks(); });
+/** Spies on console.warn and keeps the test output free of the lines it catches. */
+const quietWarn = () => vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+const warned = (spy: ReturnType<typeof quietWarn>) => spy.mock.calls.map((c) => c.map(String).join(' '));
 
 // m, tx, order: copied from tests/shopify-order-money.test.ts
 const m = (amount: string, currencyCode = 'GBP') => ({ shopMoney: { amount, currencyCode } });
@@ -108,6 +113,7 @@ describe('observeOrderMoney', () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedOrder(store, 'A');
     const admin = (async () => { throw new Error("Field 'sourceName' doesn't exist on type 'Order'"); }) as unknown as AdminGraphql;
+    quietWarn();
     expect(await observeOrderMoney(store, admin, noBill, cfg(), opts)).toEqual({ read: 0, failed: 1 });
     const row = (await store.getOrderMoney('A'))!;
     expect(row).toMatchObject({ facts_json: null, done: 0, next_read_at: '2026-12-17T13:00:00.000Z' });
@@ -122,8 +128,27 @@ describe('observeOrderMoney', () => {
     await store.updateOrder('A', { cj_order_id: 'SD1' });
     await store.addOrderEvent('A', 'freight-quoted', QUOTED);
     const cj = { getOrderBill: async () => { throw new Error('CJ down'); } };
+    quietWarn();
     expect(await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts)).toEqual({ read: 1, failed: 0 });
     expect(moneyView(await store.getOrderMoney('A') ?? undefined)).toMatchObject({ sum: { basis: 'quote', profit: 11.06 } });
+  });
+  it('a failed Shopify read leaves a log line naming the order and Shopify\'s error', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    const admin = (async () => { throw new Error("Field 'sourceName' doesn't exist on type 'Order'"); }) as unknown as AdminGraphql;
+    const spy = quietWarn();
+    await observeOrderMoney(store, admin, noBill, cfg(), opts);
+    expect(warned(spy)).toEqual(["order money: Shopify read failed for order A: Field 'sourceName' doesn't exist on type 'Order'"]);
+  });
+  it('a CJ bill read that throws leaves a fixed log line naming the order, and never CJ\'s own text', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'awaiting-payment' });
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    const cj = { getOrderBill: async () => { throw new Error('CJ 1 answered: shippingCustomerName Jane Doe, 1 High St'); } };
+    const spy = quietWarn();
+    await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
+    expect(warned(spy)).toEqual(['order money: CJ bill read failed for order A']);
+    expect(warned(spy).join('\n')).not.toMatch(/Jane|High St|answered/);
   });
   it('writes one line for an unchanged order, and a new one when the sum changes', async () => {
     const store = new TenantStore(env.DB, SHOP);
@@ -144,6 +169,19 @@ describe('observeOrderMoney', () => {
     await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), at(20));
     expect(await moneyLines(store, 'A')).toEqual(['not worked out: no CJ cost yet; verdict none given', 'not worked out: no CJ cost yet; verdict ACCEPT']);
   });
+  it('a store error, even a thrown null, is logged with what it is and never thrown', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    const spy = quietWarn();
+    vi.spyOn(TenantStore.prototype, 'ordersNeedingMoneyRead').mockRejectedValueOnce(null);
+    expect(await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts)).toEqual({ read: 0, failed: 0 });
+    vi.spyOn(TenantStore.prototype, 'getOrderMoney').mockRejectedValueOnce(new TypeError('D1_ERROR: no such table'));
+    expect(await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts)).toEqual({ read: 0, failed: 1 });
+    expect(warned(spy)).toEqual([
+      'order money: the orders to read could not be listed: a thrown null',
+      'order money read failed for order A: TypeError: D1_ERROR: no such table',
+    ]);
+  });
   it('two runs in the same moment read an order once', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedOrder(store, 'A');
@@ -156,20 +194,67 @@ describe('observeOrderMoney', () => {
     for (const id of ['A', 'B', 'C', 'D', 'E', 'F', 'G']) await seedOrder(store, id);
     expect((await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts)).read).toBe(5);
   });
-  it('a delivered, paid order from 16 days ago (the shape of #1004) is read once and is then done', async () => {
+  it('a delivered, paid order from 16 days ago (the shape of #1004) is read, and then read again a day later', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedOrder(store, 'A', { status: 'fulfilled' }, '2026-12-01T13:40:00.000Z');
     await store.updateOrder('A', { cj_order_id: 'SD1' });
     const cj = bill({ status: 'DELIVERED', paymentDate: '2026-12-01 14:02:11' });
     await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
-    expect((await store.getOrderMoney('A'))?.done).toBe(1);
-    expect((await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), at(24 * 60))).read).toBe(0);
+    expect(await store.getOrderMoney('A')).toMatchObject({ done: 0, next_read_at: '2026-12-18T12:00:00.000Z' });
+    expect((await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), at(24 * 60 - 1))).read).toBe(0);
+    expect((await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), at(24 * 60))).read).toBe(1);
   });
   it('an order Shopify no longer has is done, with nothing made up', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedOrder(store, 'A');
     expect(await observeOrderMoney(store, adminWith(null), noBill, cfg(), opts)).toEqual({ read: 1, failed: 0 });
-    expect(await store.getOrderMoney('A')).toMatchObject({ done: 1, facts_json: null, sum_json: null });
+    expect(await store.getOrderMoney('A')).toMatchObject({ done: 1, facts_json: null, sum_json: '{"ok":false,"why":"Shopify has no such order"}' });
+  });
+  it('an order Shopify no longer has says so on its row line', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    await observeOrderMoney(store, adminWith(null), noBill, cfg(), opts);
+    const row = (await store.getOrderMoney('A'))!;
+    expect(row).toMatchObject({ done: 1, next_read_at: null });
+    expect(moneyRowText(moneyView(row))).toMatch(/^Profit not worked out: Shopify has no such order · /);
+  });
+  it('a bill with no usable figure never settles a row: a fulfilled order of 16 days ago is read again in 6 hours', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'fulfilled' }, '2026-12-01T13:40:00.000Z');
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    const cj = bill({ status: 'DELIVERED', itemsUsd: null, deliveryUsd: null, totalUsd: null, paymentDate: '2026-12-01 14:02:11' });
+    await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
+    const row = (await store.getOrderMoney('A'))!;
+    expect(row).toMatchObject({ done: 0, next_read_at: '2026-12-17T18:00:00.000Z' });
+    expect(JSON.parse(row.sum_json!)).toEqual({ ok: false, why: 'no CJ cost yet' });
+  });
+  it('the bill of a deleted or cancelled CJ order settles the CJ side of a cancelled order: it is read again a day later', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const statuses = ['TRASH', 'CANCELLED', 'trash', ' cancelled '];
+    for (const i of statuses.keys()) {
+      const id = `C${i}`;
+      await seedOrder(store, id, { status: 'cancelled' }, '2026-12-01T13:40:00.000Z');
+      await store.updateOrder(id, { cj_order_id: `SD-${id}` });
+    }
+    const cj = { getOrderBill: async (cjId: string) => ({ status: statuses[Number(cjId.slice(-1))]!, itemsUsd: 9.8, deliveryUsd: 6.94, totalUsd: 16.74, paymentDate: null, cjOrderCode: cjId, numericId: '9' }) };
+    await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
+    for (const i of statuses.keys()) {
+      expect(await store.getOrderMoney(`C${i}`)).toMatchObject({ done: 0, next_read_at: '2026-12-18T12:00:00.000Z' });
+    }
+  });
+  it('a full refund found by the daily read after a settled read changes the stored sum', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'fulfilled' }, '2026-12-01T13:40:00.000Z');
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    const cj = bill({ status: 'DELIVERED', paymentDate: '2026-12-01 14:02:11' });
+    await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
+    const before = (await store.getOrderMoney('A'))!;
+    expect(moneyView(before)).toMatchObject({ sum: { refunded: 0, profit: 11.05 } });
+    const refunded = adminWith(shopifyOrder({ currentTotalPriceSet: m('0.0'), totalRefundedSet: m('24.99') }));
+    expect(await observeOrderMoney(store, refunded, cj, cfg(), at(24 * 60))).toEqual({ read: 1, failed: 0 });
+    const after = (await store.getOrderMoney('A'))!;
+    expect(after.sum_json).not.toBe(before.sum_json);
+    expect(moneyView(after)).toMatchObject({ sum: { paid: 0, refunded: 24.99 } });
   });
   it('stores and writes nothing personal', async () => {
     const store = new TenantStore(env.DB, SHOP);
@@ -179,6 +264,23 @@ describe('observeOrderMoney', () => {
     await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts);
     const written = JSON.stringify(await store.getOrderMoney('A')) + JSON.stringify(await store.listOrderEvents('A'));
     expect(written).not.toMatch(/Jane|High St|E1 1AA|07000000000/);
+  });
+  it('takes off the commission the real ledger writer stored under Shopify\'s global id', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.upsertTenant({ accessTokenEnc: 'tok', dekWrapped: 'd', scopes: 'read_orders' });
+    const partnerId = await store.upsertAffiliatePartner({ contactEmail: 'jane@x.com', name: 'Jane' });
+    await store.createAffiliateVoucher({ partnerId, code: 'ACTIVEPAW-JANE5', pctOff: 5, commissionPct: 10, endsAt: '2027-08-03T23:59:59Z' });
+    // The ledger's only writer, fed what Shopify's GraphQL gives: a global id.
+    const node = { id: 'gid://shopify/Order/1001', name: '#1001', createdAt: '2026-12-17T11:30:00Z', updatedAt: '2026-12-17T11:35:00Z', cancelledAt: null,
+      displayFinancialStatus: 'PAID', discountCodes: ['ACTIVEPAW-JANE5'], currentSubtotalPriceSet: { shopMoney: { amount: '20.00' } }, currentTotalDiscountsSet: { shopMoney: { amount: '5.00' } } };
+    const ledgerAdmin = (async () => ({ orders: { pageInfo: { hasNextPage: false, endCursor: 'c1' }, nodes: [node] } })) as unknown as AdminGraphql;
+    expect(await attributeAffiliateOrders(store, ledgerAdmin, 'test-hmac-secret')).toEqual({ scanned: 1, matched: 1 });
+    // The order as the orders/paid webhook stores it: the bare number.
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, '1001');
+    await store.addOrderEvent('1001', 'freight-quoted', QUOTED);
+    await observeOrderMoney(store, adminWith(shopifyOrder({ discountCodes: ['ACTIVEPAW-JANE5'] })), noBill, cfg(), opts);
+    expect(moneyView(await store.getOrderMoney('1001') ?? undefined)).toMatchObject({ sum: { commission: 2.5, profit: 8.56, basis: 'quote' } });
   });
   it('acts on nothing: the order, its holds and its status are as they were', async () => {
     const store = new TenantStore(env.DB, SHOP);
@@ -195,6 +297,9 @@ describe('a stored supplier bill', () => {
   const NO_COST = { ok: false, why: 'no CJ cost yet' };
   const ON_BILL = { ok: true, sum: { basis: 'bill', cjItems: 7.8, cjDelivery: 5.52, profit: 11.05 } };
   const throwing = { getOrderBill: async () => { throw new Error('CJ down'); } };
+  // A CJ read that throws, or answers as another order, logs a line: kept out of the test output.
+  let warnSpy: ReturnType<typeof quietWarn>;
+  beforeEach(() => { warnSpy = quietWarn(); });
   async function firstRun(): Promise<{ store: TenantStore; stored: OrderMoneyRow }> {
     const store = new TenantStore(env.DB, SHOP);
     await seedOrder(store, 'A', { status: 'awaiting-payment' });
@@ -257,6 +362,22 @@ describe('a stored supplier bill', () => {
     const { stored } = await firstRun();
     expect(JSON.parse(stored.cj_bill_json!)).toEqual({ status: 'UNSHIPPED', itemsUsd: 9.8, deliveryUsd: 6.94, totalUsd: 16.74, paymentDate: null, cjOrderCode: 'SD1', numericId: '9', forOrder: 'SD1' });
   });
+  it('a bill CJ answers as another order is neither used nor stored, and the stored one does not stand in', async () => {
+    const { store, stored } = await firstRun();
+    const other = bill({ cjOrderCode: 'SD999', numericId: '999', itemsUsd: 1, deliveryUsd: 1, totalUsd: 2 });
+    expect(await secondRun(store, stored, other)).toEqual(NO_COST);
+    expect(warned(warnSpy)).toEqual(['order money: CJ answered as another order for order A']);
+  });
+  it('a bill that matches the CJ order by its numeric id only is used', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'awaiting-payment' });
+    await store.updateOrder('A', { cj_order_id: '2612011345150667400' });
+    await observeOrderMoney(store, adminWith(shopifyOrder()), bill({ cjOrderCode: 'SD2612011345150667400', numericId: '2612011345150667400' }), cfg(), opts);
+    const row = (await store.getOrderMoney('A'))!;
+    expect(JSON.parse(row.sum_json!)).toMatchObject(ON_BILL);
+    expect(JSON.parse(row.cj_bill_json!)).toMatchObject({ forOrder: '2612011345150667400' });
+    expect(warned(warnSpy)).toEqual([]);
+  });
 });
 
 describe('moneyView', () => {
@@ -298,10 +419,10 @@ describe('nextMoneyRead', () => {
     expect(nextMoneyRead(base)).toEqual({ done: false, afterMinutes: 15 });
     expect(nextMoneyRead({ ...base, ageHours: 3 })).toEqual({ done: false, afterMinutes: 360 });
   });
-  it('is done when the fee and the CJ side are settled', () => {
-    expect(nextMoneyRead({ ...base, status: 'fulfilled', hasCjOrder: true, feeRecorded: true, billRead: true })).toEqual({ done: true });
-    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'awaiting-payment', hasCjOrder: true, billRead: true, billPaid: true })).toEqual({ done: true });
-    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'cancelled' })).toEqual({ done: true });
+  it('reads once a day when the fee and the CJ side are settled', () => {
+    expect(nextMoneyRead({ ...base, status: 'fulfilled', hasCjOrder: true, feeRecorded: true, billRead: true })).toEqual({ done: false, afterMinutes: 1440 });
+    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'awaiting-payment', hasCjOrder: true, billRead: true, billPaid: true })).toEqual({ done: false, afterMinutes: 1440 });
+    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'cancelled' })).toEqual({ done: false, afterMinutes: 1440 });
   });
   it('keeps reading an unpaid CJ order, and a fee that may still arrive', () => {
     expect(nextMoneyRead({ ...base, ageHours: 60, status: 'awaiting-payment', hasCjOrder: true, billRead: true })).toEqual({ done: false, afterMinutes: 360 });
@@ -328,5 +449,10 @@ describe('storedUnitPriceUsd', () => {
     expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 4, sku: 'S1' }]), 'OTHER')).toBe(4);
     expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 4, sku: 'S1' }, { vid: 'b', name: 'M', sellPriceUsd: 6, sku: 'M1' }]), 'OTHER')).toBeNull();
     expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 0, sku: 'S1' }]), 'S1')).toBeNull();
+  });
+  it('refuses the placeholder size and a size with no id, as matchVariant does', () => {
+    expect(storedUnitPriceUsd(d([{ vid: 'default', name: 'Default', sellPriceUsd: 4, sku: 'S1' }]), 'S1')).toBeNull();
+    expect(storedUnitPriceUsd(d([{ vid: 'default', name: 'Default', sellPriceUsd: 4, sku: 'S1' }]), 'OTHER')).toBeNull();
+    expect(storedUnitPriceUsd(d([{ vid: '', name: 'S', sellPriceUsd: 4, sku: 'S1' }]), 'S1')).toBeNull();
   });
 });

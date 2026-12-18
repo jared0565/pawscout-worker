@@ -1247,10 +1247,12 @@ export class TenantStore {
   }
 
   /** SUM(commission_gbp) over affiliate_orders rows for this order with
-   *  eligible = 1; 0 when there is none. */
+   *  eligible = 1; 0 when there is none. The order is the bare number the
+   *  orders table keeps; the ledger's writer (attributeAffiliateOrders) keeps
+   *  Shopify's global id, gid://shopify/Order/<number>, so both forms match. */
   async affiliateCommissionForOrder(shopifyOrderId: string): Promise<number> {
     const row = await this.db
-      .prepare(`SELECT SUM(commission_gbp) AS total FROM affiliate_orders WHERE shop = ?1 AND shopify_order_id = ?2 AND eligible = 1`)
+      .prepare(`SELECT SUM(commission_gbp) AS total FROM affiliate_orders WHERE shop = ?1 AND shopify_order_id IN (?2, 'gid://shopify/Order/' || ?2) AND eligible = 1`)
       .bind(this.shop, shopifyOrderId)
       .first<{ total: number | null }>();
     return Math.round((row?.total ?? 0) * 100) / 100;

@@ -68,6 +68,16 @@ describe('order money store', () => {
     expect(await store.affiliateCommissionForOrder('A')).toBe(1.25);
     expect(await store.affiliateCommissionForOrder('NONE')).toBe(0);
   });
+  it('finds the commission the ledger stored under Shopify\'s global id by the bare order number, and not another order\'s', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const ins = `INSERT INTO affiliate_orders (shop, shopify_order_id, voucher_id, gross_gbp, discount_gbp, commission_gbp, eligible, created_at, updated_at) VALUES (?1, ?2, ?3, 30, 3, ?4, 1, ?5, ?5)`;
+    await env.DB.prepare(ins).bind(SHOP, 'gid://shopify/Order/1001', 'V1', 2.5, NOW).run();
+    await env.DB.prepare(ins).bind(SHOP, '1002', 'V1', 1.75, NOW).run();
+    await env.DB.prepare(ins).bind(SHOP, 'gid://shopify/Order/10010', 'V1', 9.99, NOW).run();
+    expect(await store.affiliateCommissionForOrder('1001')).toBe(2.5);
+    expect(await store.affiliateCommissionForOrder('1002')).toBe(1.75);
+    expect(await store.affiliateCommissionForOrder('1003')).toBe(0);
+  });
   it('erasing an order, and erasing the shop, removes its money row', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedOrder(store, SHOP, 'A'); await seedOrder(store, SHOP, 'B');

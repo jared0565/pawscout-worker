@@ -112,6 +112,18 @@ describe('moneyRowText', () => {
     expect(moneyRowText({ sum: null, why: 'Shopify could not be read', verdict: null, readAt: null })).toBe('Profit not worked out: Shopify could not be read · Shopify fraud verdict: not read yet' + tail);
     expect(moneyRowText({ sum: null, why: 'no CJ cost yet', verdict: 'NONE', readAt: 'x' })).toBe('Profit not worked out: no CJ cost yet · Shopify fraud verdict: NONE' + tail);
   });
+  it('says when the order was read, after the verdict', () => {
+    expect(moneyRowText({ sum: SUM, why: null, verdict: 'ACCEPT', readAt: '2026-12-17T12:00:00.000Z' })).toBe("Profit GBP 11.06 (paid 24.99, tax 0.00, CJ 13.31, fee 0.62 estimated) on CJ's quote · Shopify fraud verdict: ACCEPT · read 2026-12-17 12:00 UTC" + tail);
+    expect(moneyRowText({ sum: null, why: 'no CJ cost yet', verdict: null, readAt: '2026-12-01T09:05:59.999Z' })).toBe('Profit not worked out: no CJ cost yet · Shopify fraud verdict: none given · read 2026-12-01 09:05 UTC' + tail);
+  });
+  it('has no read part when the order was never read, or the time cannot be read, and never throws', () => {
+    expect(moneyRowText({ sum: SUM, why: null, verdict: 'ACCEPT', readAt: null })).not.toContain(' read ');
+    for (const readAt of ['', 'x', 'yesterday', '2026-12-17', '17/12/2026 12:00', '2026-12-17 12:00:00']) {
+      expect(() => moneyRowText({ sum: SUM, why: null, verdict: 'ACCEPT', readAt })).not.toThrow();
+      expect(moneyRowText({ sum: SUM, why: null, verdict: 'ACCEPT', readAt })).toBe("Profit GBP 11.06 (paid 24.99, tax 0.00, CJ 13.31, fee 0.62 estimated) on CJ's quote · Shopify fraud verdict: ACCEPT" + tail);
+    }
+    expect(() => moneyRowText({ sum: SUM, why: null, verdict: 'ACCEPT', readAt: 42 as unknown as string })).not.toThrow();
+  });
 });
 
 describe('moneySettings', () => {

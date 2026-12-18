@@ -409,6 +409,11 @@ describe('CjClient.getOrderBill', () => {
   it('answers null when CJ holds no such order', async () => {
     expect(await new CjClient(async () => 'tok', detailFetch(null)).getOrderBill('1')).toBeNull();
   });
+  it('answers null when CJ\'s data is not an object: a string, a number or a list', async () => {
+    for (const data of ['SD1', 42, true, [{ orderId: '1', orderStatus: 'CREATED', orderAmount: 3.2 }]]) {
+      expect(await new CjClient(async () => 'tok', detailFetch(data)).getOrderBill('1')).toBeNull();
+    }
+  });
 });
 
 // CJ's Order Delete (read 2026-10-09): DELETE /shopping/order/deleteOrder with

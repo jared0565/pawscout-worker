@@ -16,7 +16,7 @@ import { applyCancel, type OwnerAlert } from './order-cancel';
 import { freightForVariant } from './variant-freight';
 import { customerTrackingUrl, customerCarrierName } from './tracking-link';
 import { freightQuotedDetail, FREIGHT_HOLD_PREFIX, approvedFreightUsd } from './freight-trail';
-import { observeOrderMoney } from './order-money-run';
+import { observeOrderMoney, errorText } from './order-money-run';
 
 // W-FULFIL Stage B: turn queued orders into paid CJ orders, then write tracking
 // back to Shopify. The money leg (createOrder + payBalance) only runs when
@@ -1446,16 +1446,19 @@ export async function runOrderPipelineForShop(env: Env, vault: Vault, shop: stri
   } catch (e) {
     console.warn(`affiliate attribution failed for ${shop}: ${e instanceof Error ? e.message : String(e)}`);
   }
+  // Console health stamp (Glance): record the completed run; best-effort.
+  // Written before the money step below, so a slow or hung observer can never
+  // leave the order run looking stale.
+  try { await store.putSearchCache(JOB_STAMP_PIPELINE, new Date().toISOString(), JOB_STAMP_TTL_DAYS); } catch { /* never affects the pipeline result */ }
   // See the money (part 1a): read and record each order's own profit. It runs
   // last and acts on nothing; a failure here never affects the pipeline
-  // result or the job stamp below.
+  // result or the job stamp above.
   try {
-    await observeOrderMoney(store, admin, cj, cfg);
-  } catch {
-    console.warn(`order money observer failed for ${shop}`);
+    const m = await observeOrderMoney(store, admin, cj, cfg);
+    if (m.read || m.failed) console.log(`order money: ${shop}: read ${m.read}, failed ${m.failed}`);
+  } catch (e) {
+    console.warn(`order money observer failed for ${shop}: ${errorText(e)}`);
   }
-  // Console health stamp (Glance): record the completed run; best-effort.
-  try { await store.putSearchCache(JOB_STAMP_PIPELINE, new Date().toISOString(), JOB_STAMP_TTL_DAYS); } catch { /* never affects the pipeline result */ }
   return { submitted: p.submitted, awaiting: p.awaiting, held: p.held, errored: p.errored, checked: t.checked, fulfilled: t.fulfilled };
 }
 

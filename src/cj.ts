@@ -705,7 +705,8 @@ export class CjClient {
     paymentDate: string | null; cjOrderCode: string | null; numericId: string | null;
   } | null> {
     const d = (await this.get('/shopping/order/getOrderDetail', { orderId: orderIdOrNumber })) as Record<string, unknown> | null;
-    if (!d) return null;
+    // An answer that is not a plain object (a string, a number, a list) is no answer.
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
     const figure = (v: unknown): number | null => {
       if (typeof v !== 'number' && typeof v !== 'string') return null;
       if (typeof v === 'string' && v.trim() === '') return null;

@@ -125,6 +125,10 @@ export function moneyRowText(view: MoneyView | null): string {
   }
   const verdict = view.verdict ?? (view.readAt === null ? 'not read yet' : 'none given');
   parts.push(`Shopify fraud verdict: ${verdict}`);
+  // When Shopify was read: only for a time that starts like an ISO time.
+  if (typeof view.readAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(view.readAt)) {
+    parts.push(`read ${view.readAt.slice(0, 16).replace('T', ' ')} UTC`);
+  }
   parts.push('shown only, nothing acts on this yet');
   return parts.join(' \u00B7 ');
 }

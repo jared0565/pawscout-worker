@@ -1696,7 +1696,13 @@ app.post('/api/orders', async (c) => {
   const invoices = await listSalesInvoices(store);
   const listed = await store.listOrders(null, 50);
   // money: each order's stored money view (order flow part 1a, shown only), one read for all.
-  const moneyRows = await store.listOrderMoney(listed.map((o) => o.shopify_order_id));
+  // A failed read never fails the list: every order is then shown with no money line.
+  let moneyRows: Awaited<ReturnType<TenantStore['listOrderMoney']>> = new Map();
+  try {
+    moneyRows = await store.listOrderMoney(listed.map((o) => o.shopify_order_id));
+  } catch (e) {
+    console.warn(`order money: the list could not read the money rows: ${e instanceof Error ? e.name : e === null ? 'null' : typeof e}`);
+  }
   const orders = listed.map((o) => {
     const money = moneyView(moneyRows.get(o.shopify_order_id));
     return {
@@ -2578,8 +2584,10 @@ app.post('/webhooks/orders-paid', async (c) => {
       // half-done insert is told apart from a real duplicate, and the healed
       // trail is built from the STORED row only, never from this delivery's
       // own payload, so it matches whatever the successful insert actually
-      // wrote.
-      const existingTrail = await store.listOrderEvents(order.shopifyOrderId);
+      // wrote. The money observer's money-read lines are left out of that
+      // test: it reads a new order within 15 minutes, whatever the delivery
+      // managed to write.
+      const existingTrail = (await store.listOrderEvents(order.shopifyOrderId)).filter((e) => e.kind !== 'money-read');
       if (existingTrail.length === 0) {
         const storedOrder = await store.getOrder(order.shopifyOrderId);
         if (storedOrder) {

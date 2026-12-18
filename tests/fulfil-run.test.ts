@@ -4,6 +4,7 @@ import { processDueOrders, pollTracking, recheckUnsettledSupplierOrders, runOrde
 import { TenantStore } from '../src/tenant-store';
 import { retryOrderAlerts } from '../src/order-alert';
 import { Vault } from '../src/vault';
+import { JOB_STAMP_PIPELINE } from '../src/jobs';
 import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_INBOX, type Env, type TenantConfig } from '../src/types';
 import type { CjClient, CjDetail } from '../src/cj';
 import type { AdminGraphql } from '../src/shopify-admin';
@@ -1860,6 +1861,51 @@ describe('what still runs for a shop whose supplier credential is gone', () => {
 
     expect(r).toBeNull(); // the shop is still not ready, so nothing is submitted or paid
     expect(seen).toEqual(['sweep', 'pull-check', 'guard']);
+  });
+});
+
+describe('the money step of the order run', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  // See the money (part 1a) runs last, after the job stamp, inside its own
+  // guard: an observer that throws changes neither the run's result nor the
+  // stamp. The shop is empty, so no step has anything to send anywhere, and
+  // fetch is stubbed to prove it.
+  it('runs after the due orders, the tracking and the job stamp, and a failure in it changes nothing', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const vault = await Vault.fromMasterKey(env.PAWSCOUT_MASTER_KEY);
+    const dek = await vault.newTenantDek();
+    await store.upsertTenant({ accessTokenEnc: await vault.seal(dek, 'shpat_test'), dekWrapped: dek, scopes: 's' });
+    await store.seedConfig(cfg('pawscout'));
+    await store.saveFulfil(cfg('pawscout').fulfil); // seedConfig leaves the fulfil mode at its default
+
+    const seen: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('no network in this test'); });
+    vi.spyOn(TenantStore.prototype, 'getSupplierCredential').mockResolvedValue({} as Awaited<ReturnType<TenantStore['getSupplierCredential']>>);
+    const due = TenantStore.prototype.dueQueuedOrders;
+    vi.spyOn(TenantStore.prototype, 'dueQueuedOrders').mockImplementation(function (this: TenantStore, ...a: Parameters<TenantStore['dueQueuedOrders']>) { seen.push('due'); return due.apply(this, a); });
+    const list = TenantStore.prototype.listOrders;
+    vi.spyOn(TenantStore.prototype, 'listOrders').mockImplementation(function (this: TenantStore, ...a: Parameters<TenantStore['listOrders']>) { seen.push('tracking'); return list.apply(this, a); });
+    const put = TenantStore.prototype.putSearchCache;
+    vi.spyOn(TenantStore.prototype, 'putSearchCache').mockImplementation(function (this: TenantStore, ...a: Parameters<TenantStore['putSearchCache']>) {
+      if (a[0] === JOB_STAMP_PIPELINE) seen.push('stamp');
+      return put.apply(this, a);
+    });
+    vi.spyOn(TenantStore.prototype, 'ordersNeedingMoneyRead').mockImplementation(async () => { seen.push('money'); throw new Error('D1 is down'); });
+    // The observer logs the store error and returns; this makes that log line
+    // throw, so the observer itself throws and only the run's own guard stands
+    // between it and the run's result.
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((msg: unknown) => {
+      if (String(msg).startsWith('order money: the orders to read could not be listed')) throw new Error('observer blew up');
+    });
+
+    const r = await runOrderPipelineForShop(env as unknown as Env, vault, SHOP);
+
+    expect(r).toEqual({ submitted: 0, awaiting: 0, held: 0, errored: 0, checked: 0, fulfilled: 0 });
+    expect(seen.filter((s, i) => s !== seen[i - 1])).toEqual(['due', 'tracking', 'stamp', 'money']);
+    expect(await store.getSearchCache(JOB_STAMP_PIPELINE)).not.toBeNull();
+    expect(warnSpy.mock.calls.map((c) => String(c[0]))).toContain(`order money observer failed for ${SHOP}: Error: observer blew up`);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

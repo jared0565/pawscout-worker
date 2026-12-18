@@ -45,8 +45,10 @@ export default defineConfig({
   // exclude: an agent worktree under .claude/worktrees is a whole second
   // checkout, tests included, and vitest's defaults skip only node_modules and
   // .git. On 2026-10-07 aramid's pre-push run timed out at its 600s budget
-  // while one such worktree sat in the tree.
-  test: { setupFiles: ['./tests/setup-reset-db.ts'], testTimeout: 20_000, exclude: [...configDefaults.exclude, '.claude/**'] },
+  // while one such worktree sat in the tree. .superpowers is the agents'
+  // workspace folder (git-ignored): a stray test file left there must never
+  // join `npm test` or the pre-push gate.
+  test: { setupFiles: ['./tests/setup-reset-db.ts'], testTimeout: 20_000, exclude: [...configDefaults.exclude, '.claude/**', '.superpowers/**'] },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: './wrangler.toml' },

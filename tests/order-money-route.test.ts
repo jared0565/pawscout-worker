@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin" />
 // POST /api/orders carries each order's stored money view and the ready-made
 // line of text the console prints (order flow part 1a, shown only).
-import { it, expect, beforeEach } from 'vitest';
+import { it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { SignJWT } from 'jose';
 import { TenantStore } from '../src/tenant-store';
@@ -9,6 +9,7 @@ import { app } from '../src/index';
 import { DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, DEFAULT_INBOX, type Env } from '../src/types';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 const SHOP = 'fs.myshopify.com';
 const SECRET = 'test-shopify-secret';
@@ -48,8 +49,21 @@ it('the orders list carries each order\'s money view and its text, and nothing w
   const body = await (await post('/api/orders', {})).json() as { orders: { id: string; money: unknown; moneyText: string }[] };
   const a = body.orders.find((o) => o.id === 'A')!;
   expect(a.money).toEqual({ sum, why: null, verdict: 'ACCEPT', readAt: '2026-12-17T12:00:00.000Z' });
-  expect(a.moneyText).toBe("Profit GBP 11.06 (paid 24.99, tax 0.00, CJ 13.31, fee 0.62 estimated) on CJ's quote · Shopify fraud verdict: ACCEPT · shown only, nothing acts on this yet");
+  expect(a.moneyText).toBe("Profit GBP 11.06 (paid 24.99, tax 0.00, CJ 13.31, fee 0.62 estimated) on CJ's quote · Shopify fraud verdict: ACCEPT · read 2026-12-17 12:00 UTC · shown only, nothing acts on this yet");
   const b = body.orders.find((o) => o.id === 'B')!;
   expect(b.money).toBeNull();
   expect(b.moneyText).toBe('');
+});
+
+it('the orders list still answers, with no money on any order, when the money rows cannot be read', async () => {
+  const store = await seed();
+  for (const id of ['A', 'B']) await store.insertOrderIfNew({ shopifyOrderId: id, orderName: '#' + id, totalPrice: 24.99, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'queued', holdReasons: [], addressJson: null, lineItemsJson: null, fulfilAfter: null });
+  vi.spyOn(TenantStore.prototype, 'listOrderMoney').mockRejectedValue(new TypeError('D1_ERROR: no such table: order_money'));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const res = await post('/api/orders', {});
+  expect(res.status).toBe(200);
+  const body = await res.json() as { ok: boolean; orders: { id: string; money: unknown; moneyText: string }[] };
+  expect(body.ok).toBe(true);
+  expect(body.orders.map((o) => [o.id, o.money, o.moneyText]).sort()).toEqual([['A', null, ''], ['B', null, '']]);
+  expect(warn.mock.calls.map((c) => String(c[0]))).toEqual(['order money: the list could not read the money rows: TypeError']);
 });

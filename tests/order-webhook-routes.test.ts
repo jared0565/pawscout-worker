@@ -610,6 +610,34 @@ describe('order webhook routes answer for a retry when processing throws', () =>
     expect(eventsAfterThirdDelivery.map((e) => e.kind)).toEqual(['received', 'queued']); // unchanged, no duplicate
   });
 
+  // The money observer (order flow part 1a) reads a new order within 15
+  // minutes and writes a money-read line. That line says nothing about whether
+  // the first delivery wrote its own lines, so it must not switch the repair
+  // off; with the delivery's lines in place, a redelivery still adds nothing.
+  it('orders-paid: a trail holding only a money-read line is still healed to received, queued, and a later redelivery adds nothing', async () => {
+    const store = await seedConfig();
+    const payload = {
+      id: 999013, name: '#1013', total_price: '25.00', currency: 'GBP', financial_status: 'paid',
+      shipping_address: { name: 'A B', address1: '1 St', city: 'London', zip: 'E1 1AA', country_code: 'GB' },
+      line_items: []
+    };
+    await store.insertOrderIfNew({
+      shopifyOrderId: '999013', orderName: '#1013', totalPrice: 25, currency: 'GBP', financialStatus: 'paid', riskLevel: null,
+      status: 'queued', holdReasons: [], addressJson: null, lineItemsJson: '[]', fulfilAfter: '2026-12-17T13:00:00.000Z'
+    });
+    await store.addOrderEvent('999013', 'money-read', 'not worked out: no CJ cost yet; verdict ACCEPT');
+
+    const res = await postWebhook('/webhooks/orders-paid', JSON.stringify(payload), { topic: 'orders/paid', webhookId: 'whk-money1' });
+    expect(res.status).toBe(200);
+    const events = await store.listOrderEvents('999013');
+    expect(events.map((e) => e.kind)).toEqual(['money-read', 'received', 'queued']);
+    expect(events[2].detail).toBe('fulfil after 2026-12-17T13:00:00.000Z');
+
+    const again = await postWebhook('/webhooks/orders-paid', JSON.stringify(payload), { topic: 'orders/paid', webhookId: 'whk-money1' });
+    expect(again.status).toBe(200);
+    expect((await store.listOrderEvents('999013')).map((e) => e.kind)).toEqual(['money-read', 'received', 'queued']);
+  });
+
   // The healing branch reads hold_reasons back with JSON.parse, which only
   // guards against a SYNTAX error - a value that parses cleanly to something
   // other than an array (here, a JSON string) must still produce a usable
