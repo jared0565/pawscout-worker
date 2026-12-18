@@ -1235,12 +1235,15 @@ for when its turn comes.
   exists at CJ, which is the usual one.
 - The cancel does not put stock back through Shopify. Until PawScout's own
   stock write runs (step 9 of 7.8), the cancelled units stay off sale.
-- CJ's payment date has never been seen filled in, and which of CJ's numbers
-  its dashboard finds an order by has never been checked. Both are settled on
-  #1004 before anything is built on them.
-- Whether Shopify records its payment fee at once, and what it records for an
-  order paid outside Shopify Payments, is not known until part 1a reads real
-  orders.
+- CJ's payment date is filled in for an order the owner paid by hand: part 1a
+  read it on #1004 on 2026-12-18 (see "What the first live read showed" at the
+  end of this section). Which of CJ's numbers its dashboard finds an order by
+  has still never been checked. It is settled on #1004 before anything is
+  built on it.
+- Shopify does record its payment fee: part 1a read GBP 1.49 on #1004, which
+  was paid through Shopify Payments. That read came 17 days after the payment,
+  so whether Shopify records the fee at once is still not known. What it
+  records for an order paid outside Shopify Payments is not known either.
 - The shipping country is chosen per product and not by where the customer is.
   One product today is stocked in two countries. Stock and cost follow the
   chosen country, so the money is right, but such an order may not ship from
@@ -1251,6 +1254,36 @@ for when its turn comes.
 - The first cancel, the first confirmation steps and the first parcel follow
   all happen on the live shop, because staging has no shop.
 - An order from two CJ warehouses is still held for the owner.
+
+### What the first live read showed (order #1004, 2026-12-18)
+
+Part 1a went live on 2026-12-18. The first order run after the deploy read
+order #1004 with no failure. It is one order, so each line below is evidence
+from one order and not yet a rule.
+
+- **The question put to Shopify is accepted** at the pinned API version
+  (2026-04). Every figure came back.
+- **Shopify's fraud verdict reads ACCEPT** for this ordinary, accepted order,
+  and not "no recommendation". So on this evidence the last row of the table
+  in 7.4 stays as written. More orders are recorded before part 1c is planned.
+- **The payment fee was GBP 1.49 on GBP 39.95 paid**, recorded by Shopify, not
+  estimated. As one rate that is 3.73%. The estimate part 1a uses when Shopify
+  has recorded no fee (2.5% and no fixed amount) would have said GBP 1.00,
+  which is 49p too low and so shows a profit that is too high. One order cannot
+  tell a rate from a fixed amount per payment: 3.1% plus 25p also gives
+  GBP 1.49. The two fee settings in 7.15 are set from this and from later
+  orders before part 1c acts on an estimated fee.
+- **CJ sends its three amounts under the names its documentation gives**: the
+  goods, the delivery and the total. On #1004 they add up (USD 18.85 plus
+  13.95 is 32.80).
+- **CJ's payment date is filled in** for an order the owner paid by hand.
+- **CJ's bill matched the quote PawScout held, to the cent**: the same price
+  for the goods and the same delivery cost.
+- **CJ answered under the order code PawScout had recorded**, so the check
+  that a bill belongs to the order asked for passed on a live answer.
+- **The sum for #1004**: paid 39.95, no tax, CJ 26.10 (15.00 for the goods and
+  11.10 for delivery, at the exchange rate setting), fee 1.49, no partner
+  commission. Profit GBP 12.36, on CJ's bill, above the minimum of GBP 3.
 
 ## 13. Left to the builder
 
