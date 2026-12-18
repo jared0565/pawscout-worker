@@ -61,21 +61,47 @@ const parse = (text: string | null): unknown => {
 };
 const rec = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
+/** What each ProfitSum field must hold. Typed over every key of ProfitSum, so
+ *  a field added to the type and not listed here fails the type check. */
+const PROFIT_SUM_FIELDS: { [K in keyof ProfitSum]: 'number' | 'boolean' | 'basis' } = {
+  paid: 'number', tax: 'number', duties: 'number', cjItems: 'number', cjDelivery: 'number',
+  fee: 'number', feeEstimated: 'boolean', commission: 'number', refunded: 'number',
+  profit: 'number', minimum: 'number', basis: 'basis', passes: 'boolean',
+};
+
+/** A whole ProfitSum, or null for any other shape (an older or unexpected
+ *  row), so the console is never handed a sum it cannot show. */
+function wholeSum(v: unknown): ProfitSum | null {
+  const s = rec(v);
+  if (!s) return null;
+  for (const [key, want] of Object.entries(PROFIT_SUM_FIELDS)) {
+    const x = s[key];
+    const ok = want === 'number' ? isNum(x) : want === 'boolean' ? typeof x === 'boolean' : x === 'quote' || x === 'bill';
+    if (!ok) return null;
+  }
+  return s as unknown as ProfitSum;
+}
+
 /** What the console is given for one order. */
 export function moneyView(row: OrderMoneyRow | undefined): MoneyView | null {
   if (!row) return null;
   const sumResult = rec(parse(row.sum_json));
-  const sum = sumResult?.ok === true && rec(sumResult.sum) ? (sumResult.sum as unknown as ProfitSum) : null;
+  const sum = sumResult?.ok === true ? wholeSum(sumResult.sum) : null;
   const why = sumResult?.ok === false && typeof sumResult.why === 'string' ? sumResult.why : null;
   const facts = rec(parse(row.facts_json));
   const verdict = facts && typeof facts.verdict === 'string' ? facts.verdict : null;
   return { sum, why, verdict, readAt: row.facts_at };
 }
 
-/** A bill stored by an earlier run, or null when there is none or it cannot be read. */
-function storedBill(row: OrderMoneyRow | null): CjBill | null {
+/** The bill an earlier run stored, when it may stand in for a read that
+ *  threw: it was read for the order's current CJ order (`forOrder`), and no
+ *  supplier-order-deleted or supplier-order-gone line in the trail is newer
+ *  than it. Null otherwise, and for a bill or row that cannot be read. */
+function usableStoredBill(row: OrderMoneyRow | null, cjOrderId: string, trail: OrderEventRow[]): CjBill | null {
   const b = rec(parse(row?.cj_bill_json ?? null));
-  if (!b || typeof b.status !== 'string') return null;
+  const billAt = row?.cj_bill_at;
+  if (!b || typeof b.status !== 'string' || typeof b.forOrder !== 'string' || b.forOrder !== cjOrderId || !billAt) return null;
+  if (trail.some((e) => (e.kind === 'supplier-order-deleted' || e.kind === 'supplier-order-gone') && e.at > billAt)) return null;
   const fig = (v: unknown) => (isNum(v) ? v : null);
   const text = (v: unknown) => (typeof v === 'string' ? v : null);
   return {
@@ -151,12 +177,20 @@ async function observeOne(
   const trail = await store.listOrderEvents(id);
   const quote = await basketQuote(store, order, trail);
 
+  // The bill used: the one read now; after a null (CJ holds no such order)
+  // none; after a throw, the stored one only when it still belongs to this
+  // CJ order (usableStoredBill). Without a CJ order, none.
   let fresh: CjBill | null = null;
+  let bill: CjBill | null = null;
   if (order.cj_order_id) {
     await pause(CJ_CALL_GAP_MS);
-    try { fresh = await cj.getOrderBill(order.cj_order_id); } catch { fresh = null; }
+    try {
+      fresh = await cj.getOrderBill(order.cj_order_id);
+      bill = fresh;
+    } catch {
+      bill = usableStoredBill(row, order.cj_order_id, trail);
+    }
   }
-  const bill = fresh ?? storedBill(row);
 
   const cost: CjCost | null = (bill ? billCost(bill) : null)
     ?? (quote ? { itemsUsd: quote.itemsUsd, deliveryUsd: quote.deliveryUsd, basis: 'quote', domestic: quote.domestic } : null);
@@ -179,7 +213,7 @@ async function observeOne(
   await store.saveOrderMoney(id, {
     factsJson: JSON.stringify(facts),
     ...(quote ? { cjQuoteJson: JSON.stringify(quote) } : {}),
-    ...(fresh ? { cjBillJson: JSON.stringify(fresh) } : {}),
+    ...(fresh ? { cjBillJson: JSON.stringify({ ...fresh, forOrder: order.cj_order_id }) } : {}),
     sumJson: JSON.stringify(sum),
     nextReadAt: next.done ? null : iso(now + next.afterMinutes * MINUTE_MS),
     done: next.done,

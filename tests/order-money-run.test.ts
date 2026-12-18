@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
-import { TenantStore } from '../src/tenant-store';
+import { TenantStore, type OrderMoneyRow } from '../src/tenant-store';
 import { observeOrderMoney, moneyView, nextMoneyRead, storedUnitPriceUsd } from '../src/order-money-run';
+import { moneyRowText } from '../src/order-money';
 import { freightQuotedDetail, quotedLiveFromTrail } from '../src/freight-trail';
 import type { AdminGraphql } from '../src/shopify-admin';
 import type { CjDetail } from '../src/cj';
@@ -185,6 +186,109 @@ describe('observeOrderMoney', () => {
     const before = await store.getOrder('A');
     await observeOrderMoney(store, adminWith(shopifyOrder({ risk: { recommendation: 'CANCEL' } })), noBill, cfg(), opts);
     expect(await store.getOrder('A')).toEqual(before);
+  });
+});
+
+describe('a stored supplier bill', () => {
+  // Order A has a CJ order and no stored product, so it has no quote: when no
+  // bill is used, the answer is certain to be "no CJ cost yet".
+  const NO_COST = { ok: false, why: 'no CJ cost yet' };
+  const ON_BILL = { ok: true, sum: { basis: 'bill', cjItems: 7.8, cjDelivery: 5.52, profit: 11.05 } };
+  const throwing = { getOrderBill: async () => { throw new Error('CJ down'); } };
+  async function firstRun(): Promise<{ store: TenantStore; stored: OrderMoneyRow }> {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'awaiting-payment' });
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    await observeOrderMoney(store, adminWith(shopifyOrder()), bill(), cfg(), at(0));
+    const stored = (await store.getOrderMoney('A'))!;
+    expect(JSON.parse(stored.sum_json!)).toMatchObject(ON_BILL);
+    return { store, stored };
+  }
+  /** A supplier line at an explicit time, so "newer" and "older" than the stored bill are certain. */
+  async function supplierLine(store: TenantStore, kind: 'supplier-order-deleted' | 'supplier-order-gone', atIso: string) {
+    await store.addOrderEvent('A', kind, 'CJ order SD1');
+    await env.DB.prepare('UPDATE order_events SET at = ?1 WHERE shop = ?2 AND shopify_order_id = ?3 AND kind = ?4').bind(atIso, SHOP, 'A', kind).run();
+  }
+  /** The second run (20 minutes on, when the row is due again), then the stored sum, with the stored bill checked untouched. */
+  async function secondRun(store: TenantStore, stored: OrderMoneyRow, cj: Parameters<typeof observeOrderMoney>[2]) {
+    expect(await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), at(20))).toEqual({ read: 1, failed: 0 });
+    const after = (await store.getOrderMoney('A'))!;
+    expect(after.cj_bill_json).toBe(stored.cj_bill_json);
+    expect(after.cj_bill_at).toBe(stored.cj_bill_at);
+    return JSON.parse(after.sum_json!) as unknown;
+  }
+
+  it('is still used when CJ throws on a later read', async () => {
+    const { store, stored } = await firstRun();
+    expect(await secondRun(store, stored, throwing)).toMatchObject(ON_BILL);
+  });
+  it('is not used when a supplier-order-deleted line is newer than it', async () => {
+    const { store, stored } = await firstRun();
+    await supplierLine(store, 'supplier-order-deleted', '2026-12-17T12:10:00.000Z');
+    expect(await secondRun(store, stored, throwing)).toEqual(NO_COST);
+  });
+  it('is not used when a supplier-order-gone line is newer than it', async () => {
+    const { store, stored } = await firstRun();
+    await supplierLine(store, 'supplier-order-gone', '2026-12-17T12:10:00.000Z');
+    expect(await secondRun(store, stored, throwing)).toEqual(NO_COST);
+  });
+  it('is still used when the delete line is older than it (a re-created CJ order keeps the old line)', async () => {
+    const { store, stored } = await firstRun();
+    await supplierLine(store, 'supplier-order-deleted', '2026-12-17T11:50:00.000Z');
+    expect(await secondRun(store, stored, throwing)).toMatchObject(ON_BILL);
+  });
+  it('is not used when CJ answers that it holds no such order', async () => {
+    const { store, stored } = await firstRun();
+    expect(await secondRun(store, stored, noBill)).toEqual(NO_COST);
+  });
+  it('is not used when it was read for another CJ order', async () => {
+    const { store, stored } = await firstRun();
+    await store.updateOrder('A', { cj_order_id: 'SD2' });
+    expect(await secondRun(store, stored, throwing)).toEqual(NO_COST);
+  });
+  it('is not used when it does not say which CJ order it was read for', async () => {
+    const { store } = await firstRun();
+    const { forOrder: _gone, ...noFor } = JSON.parse((await store.getOrderMoney('A'))!.cj_bill_json!) as Record<string, unknown>;
+    await env.DB.prepare('UPDATE order_money SET cj_bill_json = ?1 WHERE shop = ?2 AND shopify_order_id = ?3').bind(JSON.stringify(noFor), SHOP, 'A').run();
+    const stored = (await store.getOrderMoney('A'))!;
+    expect(await secondRun(store, stored, throwing)).toEqual(NO_COST);
+  });
+  it('is stored with the CJ order id it was read for', async () => {
+    const { stored } = await firstRun();
+    expect(JSON.parse(stored.cj_bill_json!)).toEqual({ status: 'UNSHIPPED', itemsUsd: 9.8, deliveryUsd: 6.94, totalUsd: 16.74, paymentDate: null, cjOrderCode: 'SD1', numericId: '9', forOrder: 'SD1' });
+  });
+});
+
+describe('moneyView', () => {
+  const SUM = { paid: 24.99, tax: 0, duties: 0, cjItems: 8.11, cjDelivery: 5.2, fee: 0.62, feeEstimated: true, commission: 0, refunded: 0, profit: 11.06, minimum: 3, basis: 'quote', passes: true };
+  const row = (over: Partial<OrderMoneyRow>): OrderMoneyRow => ({
+    shop: SHOP, shopify_order_id: 'A', facts_json: null, facts_at: null, cj_quote_json: null, cj_bill_json: null, cj_bill_at: null,
+    sum_json: null, attempts: 1, next_read_at: null, done: 0, created_at: '2026-12-17T12:00:00.000Z', updated_at: '2026-12-17T12:00:00.000Z', ...over
+  });
+  const withSum = (sum: unknown) => row({ sum_json: JSON.stringify({ ok: true, sum }), facts_at: '2026-12-17T12:00:00.000Z' });
+  const { paid: _paid, ...noPaid } = SUM;
+  const bad: [string, OrderMoneyRow][] = [
+    ['sum_json that is not JSON', row({ sum_json: '{"ok":true,"sum":' })],
+    ['an empty sum', withSum({})],
+    ['a sum missing a numeric field', withSum(noPaid)],
+    ['a numeric field given as a string', withSum({ ...SUM, fee: '0.62' })],
+    ['a numeric field that was NaN (null after JSON)', withSum({ ...SUM, paid: NaN })],
+    ['a basis of another word', withSum({ ...SUM, basis: 'guess' })],
+  ];
+  for (const [name, r] of bad) {
+    it(`gives no sum, without throwing, for ${name}`, () => {
+      const v = moneyView(r);
+      expect(v).toMatchObject({ sum: null, why: null });
+      expect(() => moneyRowText(v)).not.toThrow();
+    });
+  }
+  it('gives no verdict, without throwing, for facts_json that is not JSON', () => {
+    const v = moneyView(row({ facts_json: 'not json', facts_at: '2026-12-17T12:00:00.000Z' }));
+    expect(v).toEqual({ sum: null, why: null, verdict: null, readAt: '2026-12-17T12:00:00.000Z' });
+    expect(() => moneyRowText(v)).not.toThrow();
+  });
+  it('gives a real stored sum back whole', () => {
+    expect(moneyView(withSum(SUM))).toEqual({ sum: SUM, why: null, verdict: null, readAt: '2026-12-17T12:00:00.000Z' });
   });
 });
 
