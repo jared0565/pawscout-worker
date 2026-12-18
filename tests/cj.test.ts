@@ -375,6 +375,42 @@ describe('CjClient.findOrderByNumber', () => {
   });
 });
 
+describe('CjClient.getOrderBill', () => {
+  function detailFetch(data: unknown, calls: string[] = []): typeof fetch {
+    return (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ result: true, data }), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  it('answers CJ\'s amounts, status, payment date and both ids, and nothing personal', async () => {
+    const calls: string[] = [];
+    const cj = new CjClient(async () => 'tok', detailFetch({
+      orderId: '2612011345150667400', orderNum: '8600000000001', cjOrderCode: 'SD2612011345150667400', orderStatus: 'DELIVERED',
+      productAmount: 9.8, postageAmount: '6.94', orderAmount: 16.74, paymentDate: '2026-12-01 14:02:11',
+      shippingCustomerName: 'Jane Doe', shippingAddress: '1 High St', shippingPhone: '07000000000'
+    }, calls));
+    const bill = await cj.getOrderBill('SD2612011345150667400');
+    expect(bill).toEqual({ status: 'DELIVERED', itemsUsd: 9.8, deliveryUsd: 6.94, totalUsd: 16.74, paymentDate: '2026-12-01 14:02:11', cjOrderCode: 'SD2612011345150667400', numericId: '2612011345150667400' });
+    expect(calls[0]).toContain('/shopping/order/getOrderDetail');
+    expect(calls[0]).toContain('orderId=SD2612011345150667400');
+    expect(JSON.stringify(bill)).not.toMatch(/Jane|High St|07000/);
+  });
+  it('gives null for a figure CJ did not send, sent empty, or that is not a number of zero or more', async () => {
+    const cj = new CjClient(async () => 'tok', detailFetch({ orderId: '1', orderStatus: 'CREATED', productAmount: 'n/a', postageAmount: -1, orderAmount: null, paymentDate: '' }));
+    expect(await cj.getOrderBill('1')).toEqual({ status: 'CREATED', itemsUsd: null, deliveryUsd: null, totalUsd: null, paymentDate: null, cjOrderCode: null, numericId: '1' });
+    const empty = new CjClient(async () => 'tok', detailFetch({ orderId: '1', orderStatus: 'CREATED', productAmount: '', postageAmount: null }));
+    expect(await empty.getOrderBill('1')).toMatchObject({ itemsUsd: null, deliveryUsd: null, totalUsd: null });
+  });
+  it('keeps a real zero', async () => {
+    const cj = new CjClient(async () => 'tok', detailFetch({ orderId: '1', orderStatus: 'CREATED', productAmount: 3.2, postageAmount: 0, orderAmount: 3.2 }));
+    expect(await cj.getOrderBill('1')).toMatchObject({ itemsUsd: 3.2, deliveryUsd: 0, totalUsd: 3.2 });
+  });
+  it('answers null when CJ holds no such order', async () => {
+    expect(await new CjClient(async () => 'tok', detailFetch(null)).getOrderBill('1')).toBeNull();
+  });
+});
+
 // CJ's Order Delete (read 2026-10-09): DELETE /shopping/order/deleteOrder with
 // the order id as a query parameter, and "only orders whose status is CREATED
 // or IN_CART can be deleted". Its example id is the numeric one. Whether an

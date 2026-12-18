@@ -694,6 +694,37 @@ export class CjClient {
   }
 
   /**
+   * CJ's own amounts for an order, in US dollars, and when CJ says it was
+   * paid. Reads the order detail by a CJ order id or by the order number
+   * PawScout gave CJ. The detail also holds the recipient's name and address,
+   * which never leave this method. A figure CJ did not send (missing, null or
+   * an empty string), or one that is not a number of zero or more, is null.
+   */
+  async getOrderBill(orderIdOrNumber: string): Promise<{
+    status: string; itemsUsd: number | null; deliveryUsd: number | null; totalUsd: number | null;
+    paymentDate: string | null; cjOrderCode: string | null; numericId: string | null;
+  } | null> {
+    const d = (await this.get('/shopping/order/getOrderDetail', { orderId: orderIdOrNumber })) as Record<string, unknown> | null;
+    if (!d) return null;
+    const figure = (v: unknown): number | null => {
+      if (typeof v !== 'number' && typeof v !== 'string') return null;
+      if (typeof v === 'string' && v.trim() === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const text = (v: unknown): string | null => (v === undefined || v === null || v === '' ? null : String(v));
+    return {
+      status: String(d.orderStatus ?? ''),
+      itemsUsd: figure(d.productAmount),
+      deliveryUsd: figure(d.postageAmount),
+      totalUsd: figure(d.orderAmount),
+      paymentDate: text(d.paymentDate),
+      cjOrderCode: text(d.cjOrderCode),
+      numericId: text(d.orderId)
+    };
+  }
+
+  /**
    * CJ's Order Delete (read 2026-10-09): "only orders whose status is CREATED
    * or IN_CART can be deleted". It cannot be undone. Whether an order may be
    * deleted is the caller's decision (src/order-supplier-delete.ts); a refusal
