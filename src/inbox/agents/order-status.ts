@@ -1,7 +1,7 @@
 // src/inbox/agents/order-status.ts
 import type { CategoryAgent, AgentContext, Grounding } from './types';
 import { recentOrdersForEmail, type CustomerOrder } from '../../shopify-orders';
-import { customerTrackingUrl, isRoyalMailNumber } from '../../tracking-link';
+import { customerTrackingUrl, isRoyalMailNumber, customerCarrierName, isSupplierLink } from '../../tracking-link';
 import { quotedRouteFromTrail } from '../../freight-trail';
 import { bandAfterDispatch, resolveLogistics } from '../../logistics';
 import type { OrderRow } from '../../tenant-store';
@@ -106,13 +106,15 @@ export const orderStatusAgent: CategoryAgent = {
       ? `dispatched on ${o.estimate.left}${o.estimate.overdue ? '' : `, expected between ${o.estimate.between}`}`
       : (FRIENDLY[o.displayFulfillmentStatus] ?? 'being processed');
     if (!o.tracking) return `Order ${o.name}: ${state}.`;
-    const carrier = o.tracking.company ? ` (${o.tracking.company})` : '';
+    const name = customerCarrierName(o.tracking.number, o.tracking.company);
+    const carrier = name ? ` (${name})` : '';
     // The link Shopify holds is the one written at fulfilment, which for an
     // older order can be a 17track page that shows a Royal Mail number as
     // "Not found"; the customer gets the link that works for the number.
     // With no link held, only a Royal Mail number gets one: a 17track lookup
     // for any other number could be the same dead page.
-    const link = o.tracking.url || isRoyalMailNumber(o.tracking.number) ? customerTrackingUrl(o.tracking.number, o.tracking.url) : null;
+    const held = o.tracking.url && !isSupplierLink(o.tracking.url) ? o.tracking.url : null;
+    const link = held || isRoyalMailNumber(o.tracking.number) ? customerTrackingUrl(o.tracking.number, held) : null;
     const url = link ? `: ${link}` : '';
     return `Order ${o.name}: ${state}, tracking ${o.tracking.number}${carrier}${url}`;
   }

@@ -1,5 +1,6 @@
 import type { AdminGraphql } from './shopify-admin';
 import { findCustomerByEmail } from './shopify-catalog';
+import { customerCarrierName, isSupplierLink } from './tracking-link';
 
 export type CustomerOrder = {
   name: string;
@@ -34,7 +35,15 @@ export async function recentOrdersForEmail(admin: AdminGraphql, email: string, f
       displayFulfillmentStatus: String(n.displayFulfillmentStatus ?? 'UNKNOWN'),
       financialStatus: String(n.displayFinancialStatus ?? 'UNKNOWN'),
       createdAt: String(n.createdAt ?? ''),
-      tracking: t && t.number ? { number: String(t.number), company: t.company ? String(t.company) : null, url: t.url ? String(t.url) : null } : null
+      // The one place every inbox reader takes the carrier and link from: the
+      // supplier's channel name and addresses never reach a customer.
+      tracking: t && t.number
+        ? {
+            number: String(t.number),
+            company: customerCarrierName(String(t.number), t.company ? String(t.company) : null) || null,
+            url: t.url && !isSupplierLink(String(t.url)) ? String(t.url) : null
+          }
+        : null
     };
   });
 }

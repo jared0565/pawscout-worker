@@ -563,6 +563,7 @@ describe('pollTracking', () => {
     await pollTracking(store, cj, fulfilAdmin(calls));
     const fulfil = calls.find((c) => c.q.includes('fulfillmentCreate('));
     expect(fulfil!.v.f.trackingInfo.url).toBe('https://track.cj.example/TRK9');
+    expect(fulfil!.v.f.trackingInfo.company).toBeUndefined();
   });
 
   it('links a Royal Mail number to Royal Mail, not to the 17track link CJ gives (#1004)', async () => {
@@ -575,6 +576,7 @@ describe('pollTracking', () => {
     const fulfil = calls.find((c) => c.q.includes('fulfillmentCreate('));
     expect(fulfil!.v.f.trackingInfo.url).toBe('https://www.royalmail.com/track-your-item#/tracking-results/QP343982701GB');
     expect(fulfil!.v.f.trackingInfo.number).toBe('QP343982701GB');
+    expect(fulfil!.v.f.trackingInfo.company).toBe('Royal Mail');
   });
 
   it('fulfils an awaiting-payment order once the owner pays and tracking appears', async () => {

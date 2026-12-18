@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { customerTrackingUrl, isRoyalMailNumber } from '../src/tracking-link';
+import { customerTrackingUrl, isRoyalMailNumber, customerCarrierName, namesSupplier, isSupplierLink } from '../src/tracking-link';
 
 const RM = (n: string) => `https://www.royalmail.com/track-your-item#/tracking-results/${n}`;
 
@@ -42,5 +42,44 @@ describe('customerTrackingUrl', () => {
   it('does not treat a longer or shorter run of digits as a Royal Mail number', () => {
     expect(customerTrackingUrl('QP3439827010GB', '')).toBe('https://t.17track.net/en#nums=QP3439827010GB');
     expect(customerTrackingUrl('QP34398270GB', '')).toBe('https://t.17track.net/en#nums=QP34398270GB');
+  });
+});
+
+describe('customerCarrierName', () => {
+  it('keeps a real carrier that a hand fulfilment stored, even on a GB number', () => {
+    expect(customerCarrierName('PB123456789GB', 'Parcelforce')).toBe('Parcelforce');
+    expect(customerCarrierName('TRK2', ' DPD ')).toBe('DPD');
+    expect(customerCarrierName('QP343982701GB', 'Royal Mail')).toBe('Royal Mail');
+  });
+  it('names Royal Mail for a Royal Mail number when nothing usable is stored', () => {
+    expect(customerCarrierName('QP343982701GB', 'CJPacket Special line')).toBe('Royal Mail');
+    expect(customerCarrierName(' qp343982701gb ')).toBe('Royal Mail');
+    expect(customerCarrierName('QP343982701GB', '')).toBe('Royal Mail');
+  });
+  it('never repeats a stored name that names the supplier', () => {
+    expect(customerCarrierName('TRK1', 'CJPacket Ordinary')).toBe('');
+    expect(customerCarrierName('TRK1', 'cj packet sensitive')).toBe('');
+  });
+  it('gives nothing when nothing is known', () => {
+    expect(customerCarrierName('TRK1')).toBe('');
+    expect(customerCarrierName('TRK1', null)).toBe('');
+    expect(customerCarrierName(null, '')).toBe('');
+  });
+});
+
+describe('the supplier never reaches a customer', () => {
+  it('knows a name and a link that are the supplier\'s', () => {
+    expect(namesSupplier('CJPacket Special line')).toBe(true);
+    expect(namesSupplier('Royal Mail')).toBe(false);
+    expect(namesSupplier(null)).toBe(false);
+    expect(isSupplierLink('https://www.cjpacket.com/?trackingNumber=TRK1')).toBe(true);
+    expect(isSupplierLink('https://cjdropshipping.com/track/TRK1')).toBe(true);
+    expect(isSupplierLink('https://track.cj.example/TRK9')).toBe(false);
+    expect(isSupplierLink('https://www.royalmail.com/track-your-item')).toBe(false);
+    expect(isSupplierLink(null)).toBe(false);
+  });
+  it('never hands a customer a link on a CJ address', () => {
+    expect(customerTrackingUrl('TRK1', 'https://www.cjpacket.com/?trackingNumber=TRK1')).toBe('https://t.17track.net/en#nums=TRK1');
+    expect(customerTrackingUrl('QP343982701GB', 'https://www.cjpacket.com/?trackingNumber=QP343982701GB')).toBe(RM('QP343982701GB'));
   });
 });

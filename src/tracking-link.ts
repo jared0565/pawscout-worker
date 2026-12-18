@@ -15,6 +15,11 @@
  * gets a 17track lookup (CJ's carriers are rarely in Shopify's recognised list,
  * so without a url the buyer would see a bare, unclickable number).
  *
+ * The supplier's own channel name (for example "CJPacket Special line") and
+ * its web addresses are never given to a customer (owner's standing rule; F20
+ * in the order-flow spec). A real carrier name a hand fulfilment stored always
+ * wins; only an empty name, or one naming the supplier, is replaced or dropped.
+ *
  * Known limit: the GB rule rests on one live parcel.
  */
 const ROYAL_MAIL_S10 = /^[A-Z]{2}\d{9}GB$/;
@@ -25,8 +30,30 @@ export function isRoyalMailNumber(trackNumber: string | null | undefined): boole
   return ROYAL_MAIL_S10.test(String(trackNumber ?? '').trim().toUpperCase());
 }
 
+/** True when the text names the supplier (contains "cj" in any case). */
+export function namesSupplier(text: string | null | undefined): boolean {
+  return /cj/i.test(String(text ?? ''));
+}
+
+/** True when the link's host is the supplier's (cjpacket.com or cjdropshipping.com, or a subdomain). */
+export function isSupplierLink(url: string | null | undefined): boolean {
+  try {
+    const host = new URL(String(url ?? '').trim()).hostname.toLowerCase();
+    return ['cjpacket.com', 'cjdropshipping.com'].some((d) => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
+/** The carrier name a customer may be given: a stored real carrier, else Royal Mail for its number, else none. */
+export function customerCarrierName(trackNumber: string | null | undefined, storedCompany?: string | null): string {
+  const stored = String(storedCompany ?? '').trim();
+  if (stored && !namesSupplier(stored)) return stored;
+  return isRoyalMailNumber(trackNumber) ? 'Royal Mail' : '';
+}
+
 export function customerTrackingUrl(trackNumber: string, supplierUrl: string | null | undefined): string {
-  const usable = !!supplierUrl && /^https?:\/\//i.test(supplierUrl);
+  const usable = !!supplierUrl && /^https?:\/\//i.test(supplierUrl) && !isSupplierLink(supplierUrl);
   if (isRoyalMailNumber(trackNumber) && (!usable || SEVENTEEN_TRACK.test(supplierUrl!))) {
     return `https://www.royalmail.com/track-your-item#/tracking-results/${String(trackNumber).trim().toUpperCase()}`;
   }
