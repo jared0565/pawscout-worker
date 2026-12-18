@@ -1499,6 +1499,55 @@ describe('consolePage', () => {
     expect(scripts).toContain("ibxSelectedId!==null&&ibxDraftEdited()&&ibxSwitchArmedId!=='suppliers'");
     expect(scripts).toContain("ibxSwitchArmedId='suppliers'");
   });
+
+  // 2026-12-17 (F21): "Save alert email" sent the page's own idea of the mode,
+  // which is Manual until Refresh has been pressed, and so switched the live
+  // mode. The box also shipped with a hard-coded address, which the same press
+  // wrote over the stored one. A setting is saved by itself, and only after the
+  // stored value has been loaded.
+  it('Save alert email and Create-only each send their own setting and never the mode', async () => {
+    const html = await consolePage('test-api-key').text();
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    expect(scripts).toContain("api('/fulfil',{alertEmail:to})");
+    expect(scripts).toContain("api('/fulfil',{createOnly:next})");
+    expect(scripts).not.toContain('mode:currentMode');
+  });
+  it('the alert email box ships empty and is not saved before the stored address is loaded', async () => {
+    const html = await consolePage('test-api-key').text();
+    expect(html).toMatch(/<input id="alertemail"[^>]*value=""/);
+    expect(html).not.toMatch(/<input id="alertemail"[^>]*@/);
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    expect(scripts).toContain('var settingsLoaded=false;');
+    expect(scripts).toContain('Press Refresh first, so the saved address is loaded before you change it.');
+  });
+  it('the settings guard runs before the address format check, and the page counts as loaded only after the box is filled', async () => {
+    const html = await consolePage('test-api-key').text();
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join('\n');
+    const sliceOf = (name: string) => {
+      const start = scripts.indexOf('function ' + name + '(');
+      expect(start).toBeGreaterThanOrEqual(0);
+      const next = scripts.indexOf('function ', start + 1);
+      return scripts.slice(start, next < 0 ? undefined : next);
+    };
+    const save = sliceOf('saveAlertEmail');
+    const guard = save.indexOf('if(!settingsLoaded)');
+    const format = save.indexOf('Enter a valid email (or clear it to disable alerts).');
+    expect(guard).toBeGreaterThanOrEqual(0);
+    expect(format).toBeGreaterThanOrEqual(0);
+    expect(guard).toBeLessThan(format);
+    const load = sliceOf('loadOrders');
+    const filled = load.indexOf("el('alertemail').value=");
+    const flag = load.indexOf('settingsLoaded=true;');
+    expect(filled).toBeGreaterThanOrEqual(0);
+    expect(flag).toBeGreaterThanOrEqual(0);
+    expect(flag).toBeGreaterThan(filled);
+  });
+  it('the Orders card loads its settings when the console opens', async () => {
+    const html = await consolePage('test-api-key').text();
+    const boot = html.slice(html.indexOf('\nrefresh();\nloadInsights();'));
+    expect(boot.startsWith('\nrefresh();')).toBe(true);
+    expect(boot.slice(0, boot.indexOf('</script>'))).toContain('\nloadOrders();\n');
+  });
 });
 
 describe('inbox supplier results', () => {

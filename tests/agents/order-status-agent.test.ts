@@ -31,6 +31,20 @@ describe('orderStatusAgent.ground', () => {
     expect(appendix).toContain('https://www.royalmail.com/track-your-item#/tracking-results/QP343982701GB');
     expect(appendix).not.toContain('17track');
   });
+  it('never repeats the supplier channel name as the carrier (#1004 was stored as "CJPacket Special line")', async () => {
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([
+      { name: '#1004', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-11-30', tracking: { number: 'QP343982701GB', company: 'CJPacket Special line', url: 'https://t.17track.net/en#nums=QP343982701GB' } }
+    ]);
+    const appendix = orderStatusAgent.deterministicAppendix(await orderStatusAgent.ground(ctx(async () => ({}), 'where is my order #1004?')))!;
+    expect(appendix).toContain('(Royal Mail)');
+    expect(appendix).not.toMatch(/cj/i);
+  });
+  it('drops a supplier channel name and a supplier link it cannot replace', async () => {
+    vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([
+      { name: '#1007', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-12-01', tracking: { number: 'TRK7', company: 'CJPacket Ordinary', url: 'https://www.cjpacket.com/?trackingNumber=TRK7' } }
+    ]);
+    expect(orderStatusAgent.deterministicAppendix(await orderStatusAgent.ground(ctx(async () => ({}), 'where is my order?')))).toBe('Order #1007: dispatched, tracking TRK7');
+  });
   it('adds no link when Shopify holds none and the number is not Royal Mail\'s (no dead lookup page)', async () => {
     vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([
       { name: '#1005', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-12-01', tracking: { number: 'TRK5', company: null, url: null } }

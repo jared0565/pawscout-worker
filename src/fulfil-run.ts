@@ -14,7 +14,7 @@ import { alertOwner } from './owner-alert';
 import { deliverOrderAlert, isOtherAlertMarker, recordAlertDue, retryOrderAlerts, type AlertSend } from './order-alert';
 import { applyCancel, type OwnerAlert } from './order-cancel';
 import { freightForVariant } from './variant-freight';
-import { customerTrackingUrl } from './tracking-link';
+import { customerTrackingUrl, customerCarrierName } from './tracking-link';
 import { freightQuotedDetail, FREIGHT_HOLD_PREFIX, approvedFreightUsd } from './freight-trail';
 
 // W-FULFIL Stage B: turn queued orders into paid CJ orders, then write tracking
@@ -1123,7 +1123,7 @@ export async function pollTracking(
 
       const url = customerTrackingUrl(detail.trackNumber, detail.trackUrl);
       try {
-        await writeTracking(admin, `gid://shopify/Order/${o.shopify_order_id}`, detail.trackNumber, detail.logisticName, url);
+        await writeTracking(admin, `gid://shopify/Order/${o.shopify_order_id}`, detail.trackNumber, customerCarrierName(detail.trackNumber), url);
         await store.updateOrder(o.shopify_order_id, { status: 'fulfilled', tracking_number: detail.trackNumber });
         await store.addOrderEvent(o.shopify_order_id, 'tracking-written');
         fulfilled++;

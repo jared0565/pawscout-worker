@@ -21,7 +21,7 @@ export const opsView = `  <section class="card">
       <button class="ghost" id="ordbtn" onclick="loadOrders()">Refresh</button>
     </div>
     <div class="row" style="margin-top:6px">
-      <input id="alertemail" type="email" placeholder="alerts@example.com" value="fbm2k11@gmail.com" style="flex:1;min-width:200px">
+      <input id="alertemail" type="email" placeholder="alerts address" value="" style="flex:1;min-width:200px">
       <button class="ghost" id="savealertbtn" onclick="saveAlertEmail()">Save alert email</button>
       <button class="ghost" id="testemailbtn" onclick="sendTestEmail()">Send test email</button>
     </div>

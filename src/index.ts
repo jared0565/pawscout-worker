@@ -1366,12 +1366,31 @@ app.post('/api/fulfil', async (c) => {
   const s = await shopOf(c); if (typeof s !== 'string') return s;
   let body: { mode?: unknown; createOnly?: unknown; alertEmail?: unknown } = {};
   try { body = await c.req.json(); } catch { return c.json({ ok: false, error: 'Invalid JSON body' }, 400); }
-  const mode = body.mode;
-  if (mode !== 'manual' && mode !== 'pawscout' && mode !== 'cj') return c.json({ ok: false, error: 'Bad mode' }, 400);
+  // Each key is optional and a key left out keeps its stored value, so a press
+  // that changes one setting can never change another (F21).
+  if (body.mode === undefined && body.createOnly === undefined && body.alertEmail === undefined) {
+    return c.json({ ok: false, error: 'Nothing to change' }, 400);
+  }
+  // One press names one setting. A console tab left open from before the F21
+  // fix still sends two together, so refuse that rather than act on the extra.
+  const named = [body.mode, body.createOnly, body.alertEmail].filter((v) => v !== undefined).length;
+  if (named > 1) {
+    return c.json({ ok: false, error: 'This page is out of date. Reload it and try again.' }, 400);
+  }
+  if (body.mode !== undefined && body.mode !== 'manual' && body.mode !== 'pawscout' && body.mode !== 'cj') {
+    return c.json({ ok: false, error: 'Bad mode' }, 400);
+  }
+  if (body.createOnly !== undefined && typeof body.createOnly !== 'boolean') {
+    return c.json({ ok: false, error: 'Bad createOnly' }, 400);
+  }
+  if (body.alertEmail !== undefined && typeof body.alertEmail !== 'string') {
+    return c.json({ ok: false, error: 'Invalid alert email' }, 400);
+  }
   const store = new TenantStore(c.env.DB, s);
   const cfg = await store.getConfig();
   if (!cfg) return c.json({ ok: false, error: 'Not configured' }, 400);
-  // createOnly / alertEmail: omitted → keep the current value; present → set it.
+  const mode = body.mode ?? cfg.fulfil.mode;
+  // mode / createOnly / alertEmail: omitted → keep the current value; present → set it.
   const createOnly = body.createOnly === undefined ? (cfg.fulfil.createOnly === true) : body.createOnly === true;
   let alertEmail = cfg.fulfil.alertEmail;
   if (body.alertEmail !== undefined) {
