@@ -2963,6 +2963,32 @@ describe('live freight counter-check before the supplier order', () => {
     expect(alerts[0].text).toBe("Order #O1 is due, but the supplier's live delivery cost for it could not be read on the last 4 checks. Nothing has been sent to the supplier. It is retried every 15 minutes.");
   });
 
+  it('a money line between failed quotes does not restart the count of four', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: { subject: string; text: string }[] = [];
+    const cj = quoting(spy, [], async () => { throw new Error('CJ HTTP 502 <html>raw supplier text</html>'); });
+    for (let i = 0; i < 4; i++) {
+      if (i === 2) await store.addOrderEvent('O1', 'money-read', 'profit GBP 1.00');
+      const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'), {
+        now: atTick(i),
+        alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+      });
+      expect(r).toMatchObject({ submitted: 0, held: 0, errored: 0 });
+    }
+    expect(spy.create).toHaveLength(0);
+    expect((await store.getOrder('O1'))?.status).toBe('queued');
+    const events = await store.listOrderEvents('O1');
+    const unread = events.filter((e) => e.kind === 'freight-unreadable');
+    expect(unread).toHaveLength(4);
+    expect(unread.every((e) => e.detail === 'quote failed')).toBe(true); // never the supplier's raw text
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].subject).toBe("Order #O1: the supplier's delivery cost could not be checked");
+    expect(alerts[0].text).toBe("Order #O1 is due, but the supplier's live delivery cost for it could not be read on the last 4 checks. Nothing has been sent to the supplier. It is retried every 15 minutes.");
+  });
+
   it('a pay-retry (supplier order already exists) does not re-quote: the channel was booked when the order was created', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await seedWarehouse(store, 'CJ1', 'S1', 'v1');

@@ -1,0 +1,228 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { env, applyD1Migrations } from 'cloudflare:test';
+import { TenantStore } from '../src/tenant-store';
+import { observeOrderMoney, moneyView, nextMoneyRead, storedUnitPriceUsd } from '../src/order-money-run';
+import { freightQuotedDetail, quotedLiveFromTrail } from '../src/freight-trail';
+import type { AdminGraphql } from '../src/shopify-admin';
+import type { CjDetail } from '../src/cj';
+import { DEFAULT_GATES, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_INBOX, type TenantConfig } from '../src/types';
+
+beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
+
+// m, tx, order: copied from tests/shopify-order-money.test.ts
+const m = (amount: string, currencyCode = 'GBP') => ({ shopMoney: { amount, currencyCode } });
+const tx = (over: Record<string, unknown> = {}) => ({ kind: 'SALE', status: 'SUCCESS', gateway: 'shopify_payments', test: false, amountSet: m('24.99'), fees: [], ...over });
+const order = (over: Record<string, unknown> = {}) => ({
+  sourceName: 'web', discountCodes: ['WELCOME15'], paymentGatewayNames: ['shopify_payments'],
+  risk: { recommendation: 'ACCEPT' }, shippingAddress: { countryCodeV2: 'GB' },
+  currentTotalPriceSet: m('24.99'), currentTotalTaxSet: m('0.0'), currentTotalDutiesSet: null, currentTotalAdditionalFeesSet: null,
+  currentTotalDiscountsSet: m('4.41'), totalShippingPriceSet: m('3.99'), totalRefundedSet: m('0.0'),
+  transactions: [tx({ fees: [{ amount: { amount: '0.50', currencyCode: 'GBP' } }, { amount: { amount: '0.12', currencyCode: 'GBP' } }] })], ...over
+});
+
+const SHOP = 'money.myshopify.com';
+const cfg = (): TenantConfig => ({ collectionMap: {}, gates: DEFAULT_GATES, pricing: { ...DEFAULT_PRICING, fxUsdToGbp: 0.78, fxBufferPct: 2 }, floors: DEFAULT_FLOORS, llm: DEFAULT_LLM, addons: DEFAULT_ADDONS, fulfil: { mode: 'pawscout', createOnly: true }, inbox: DEFAULT_INBOX, target: 12 });
+const NOW = Date.parse('2026-12-17T12:00:00.000Z');
+const opts = { clock: () => NOW, pause: async () => {} };
+const at = (minutes: number) => ({ ...opts, clock: () => NOW + minutes * 60_000 });
+const ADDRESS = { name: 'Jane Doe', phone: '07000000000', address1: '1 High St', address2: '', city: 'London', province: 'England', zip: 'E1 1AA', countryCode: 'GB' };
+const LINE = { productId: 'gid://shopify/Product/1', variantId: 'gid://shopify/ProductVariant/1', sku: 'SKU1', quantity: 1, price: 24.99, cjPid: 'P1' };
+const QUOTED = freightQuotedDetail('CN', 'GB', 1, { priceUsd: 5.94, days: '8-12', name: 'CJPacket' }, 5.94);
+
+async function seedProduct(store: TenantStore, cjPid: string, sku: string, vid: string, sellPriceUsd: number) {
+  const detail: CjDetail = { pid: cjPid, nameEn: 'X', images: [], descriptionHtml: '', variants: [{ vid, name: 'M', sellPriceUsd, sku }], listedNum: 1, categoryName: 'Pet Toys', origin: 'CN' };
+  await store.putWarehouseProduct({ cjPid, category: 'pet-toys', title: 'X', detailJson: JSON.stringify(detail), priceUsd: sellPriceUsd, listedNum: 1, stock: 50 });
+}
+async function seedOrder(store: TenantStore, id: string, over: Record<string, unknown> = {}, createdAt = '2026-12-17T11:30:00.000Z') {
+  await store.insertOrderIfNew({ shopifyOrderId: id, orderName: '#' + id, totalPrice: 24.99, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'queued', holdReasons: [],
+    addressJson: JSON.stringify(ADDRESS), lineItemsJson: JSON.stringify([LINE]), fulfilAfter: null, ...over });
+  await env.DB.prepare('UPDATE orders SET created_at = ?1 WHERE shop = ?2 AND shopify_order_id = ?3').bind(createdAt, SHOP, id).run();
+}
+// Task 4's order fixture with no recorded fee, so the fee is the estimate.
+const shopifyOrder = (over: Record<string, unknown> = {}) => order({ transactions: [tx()], ...over });
+const adminWith = (o: unknown): AdminGraphql => (async () => ({ order: o })) as unknown as AdminGraphql;
+const noBill = { getOrderBill: async () => null };
+const bill = (over: Record<string, unknown> = {}) => ({ getOrderBill: async (id: string) => ({ status: 'UNSHIPPED', itemsUsd: 9.8, deliveryUsd: 6.94, totalUsd: 16.74, paymentDate: null, cjOrderCode: id, numericId: '9', ...over }) });
+const moneyLines = async (store: TenantStore, id: string) => (await store.listOrderEvents(id)).filter((e) => e.kind === 'money-read').map((e) => e.detail);
+
+describe('observeOrderMoney', () => {
+  it('records the facts, the quote sum and one trail line for an order with a delivery quote', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A');
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    expect(await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts)).toEqual({ read: 1, failed: 0 });
+    expect(moneyView(await store.getOrderMoney('A') ?? undefined)).toMatchObject({ sum: { paid: 24.99, cjItems: 8.11, cjDelivery: 5.2, fee: 0.62, feeEstimated: true, profit: 11.06, basis: 'quote', passes: true }, why: null, verdict: 'ACCEPT' });
+    expect(await moneyLines(store, 'A')).toEqual(["profit GBP 11.06: paid 24.99, tax 0.00, duties 0.00, CJ items 8.11, CJ delivery 5.20, fee 0.62 (estimated), commission 0.00; on CJ's quote; minimum 3.00; verdict ACCEPT"]);
+  });
+  it('multiplies by the quantity ordered', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A', { lineItemsJson: JSON.stringify([{ ...LINE, quantity: 2 }]) });
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    await observeOrderMoney(store, adminWith(shopifyOrder({ currentTotalPriceSet: m('49.98') })), noBill, cfg(), opts);
+    expect(moneyView(await store.getOrderMoney('A') ?? undefined)).toMatchObject({ sum: { paid: 49.98, cjItems: 16.21, cjDelivery: 5.2, fee: 1.25, profit: 27.32 } });
+  });
+  it('judges on CJ\'s bill once a CJ order exists, and stores the payment date', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'awaiting-payment' });
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    await observeOrderMoney(store, adminWith(shopifyOrder()), bill({ paymentDate: '2026-12-17 11:45:00' }), cfg(), opts);
+    const row = (await store.getOrderMoney('A'))!;
+    expect(moneyView(row)).toMatchObject({ sum: { basis: 'bill', cjItems: 7.8, cjDelivery: 5.52, profit: 11.05 } });
+    expect(JSON.parse(row.cj_bill_json!)).toMatchObject({ paymentDate: '2026-12-17 11:45:00', totalUsd: 16.74 });
+  });
+  it('takes CJ\'s total when the bill gives no split, or a split that does not add up to it', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'awaiting-payment' }); await store.updateOrder('A', { cj_order_id: 'SD1' });
+    await seedOrder(store, 'B', { status: 'awaiting-payment' }); await store.updateOrder('B', { cj_order_id: 'SD2' });
+    const cj = { getOrderBill: async (id: string) => id === 'SD1'
+      ? { status: 'UNSHIPPED', itemsUsd: null, deliveryUsd: null, totalUsd: 16.74, paymentDate: null, cjOrderCode: id, numericId: '9' }
+      : { status: 'UNSHIPPED', itemsUsd: 9.8, deliveryUsd: 6.94, totalUsd: 18, paymentDate: null, cjOrderCode: id, numericId: '8' } };
+    await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
+    expect(moneyView(await store.getOrderMoney('A') ?? undefined)).toMatchObject({ sum: { basis: 'bill', cjItems: 13.32, cjDelivery: 0, profit: 11.05 } });
+    expect(moneyView(await store.getOrderMoney('B') ?? undefined)).toMatchObject({ sum: { basis: 'bill', cjItems: 14.32, cjDelivery: 0, profit: 10.05 } });
+  });
+  it('does not judge on the bill of a CJ order that is deleted or cancelled', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A', { status: 'cancelled' });
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    await observeOrderMoney(store, adminWith(shopifyOrder()), bill({ status: 'TRASH' }), cfg(), opts);
+    const row = (await store.getOrderMoney('A'))!;
+    expect(moneyView(row)).toMatchObject({ sum: { basis: 'quote', profit: 11.06 } });
+    expect(JSON.parse(row.cj_bill_json!)).toMatchObject({ status: 'TRASH' });
+  });
+  it('one line that cannot be matched gives "no CJ cost yet", never a profit on the rest', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A', { lineItemsJson: JSON.stringify([LINE, { ...LINE, sku: 'SKU2', cjPid: 'P2' }]) });
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts);
+    expect(moneyView(await store.getOrderMoney('A') ?? undefined)).toMatchObject({ sum: null, why: 'no CJ cost yet', verdict: 'ACCEPT' });
+    expect(await moneyLines(store, 'A')).toEqual(['not worked out: no CJ cost yet; verdict ACCEPT']);
+  });
+  it('a failed Shopify read is counted, changes nothing else, and is retried after an hour', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    const admin = (async () => { throw new Error("Field 'sourceName' doesn't exist on type 'Order'"); }) as unknown as AdminGraphql;
+    expect(await observeOrderMoney(store, admin, noBill, cfg(), opts)).toEqual({ read: 0, failed: 1 });
+    const row = (await store.getOrderMoney('A'))!;
+    expect(row).toMatchObject({ facts_json: null, done: 0, next_read_at: '2026-12-17T13:00:00.000Z' });
+    expect(moneyView(row)).toEqual({ sum: null, why: 'Shopify could not be read', verdict: null, readAt: null });
+    expect(await moneyLines(store, 'A')).toEqual([]);
+    expect((await store.getOrder('A'))?.status).toBe('queued');
+  });
+  it('a CJ failure loses nothing: the facts are kept and the quote is used', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A', { status: 'awaiting-payment' });
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    const cj = { getOrderBill: async () => { throw new Error('CJ down'); } };
+    expect(await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts)).toEqual({ read: 1, failed: 0 });
+    expect(moneyView(await store.getOrderMoney('A') ?? undefined)).toMatchObject({ sum: { basis: 'quote', profit: 11.06 } });
+  });
+  it('writes one line for an unchanged order, and a new one when the sum changes', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A');
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), at(0));
+    await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), at(20));
+    expect(await moneyLines(store, 'A')).toHaveLength(1);
+    const withFee = shopifyOrder({ transactions: [tx({ fees: [{ amount: { amount: '0.75', currencyCode: 'GBP' } }] })] });
+    await observeOrderMoney(store, adminWith(withFee), noBill, cfg(), at(40));
+    expect(await moneyLines(store, 'A')).toHaveLength(2);
+  });
+  it('a fraud verdict that arrives late gets its own line', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    await observeOrderMoney(store, adminWith(shopifyOrder({ risk: null })), noBill, cfg(), at(0));
+    await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), at(20));
+    expect(await moneyLines(store, 'A')).toEqual(['not worked out: no CJ cost yet; verdict none given', 'not worked out: no CJ cost yet; verdict ACCEPT']);
+  });
+  it('two runs in the same moment read an order once', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    const [a, b] = await Promise.all([observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts), observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts)]);
+    expect(a.read + b.read).toBe(1);
+    expect(await moneyLines(store, 'A')).toHaveLength(1);
+  });
+  it('reads at most 5 orders a run', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    for (const id of ['A', 'B', 'C', 'D', 'E', 'F', 'G']) await seedOrder(store, id);
+    expect((await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts)).read).toBe(5);
+  });
+  it('a delivered, paid order from 16 days ago (the shape of #1004) is read once and is then done', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'fulfilled' }, '2026-12-01T13:40:00.000Z');
+    await store.updateOrder('A', { cj_order_id: 'SD1' });
+    const cj = bill({ status: 'DELIVERED', paymentDate: '2026-12-01 14:02:11' });
+    await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), opts);
+    expect((await store.getOrderMoney('A'))?.done).toBe(1);
+    expect((await observeOrderMoney(store, adminWith(shopifyOrder()), cj, cfg(), at(24 * 60))).read).toBe(0);
+  });
+  it('an order Shopify no longer has is done, with nothing made up', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A');
+    expect(await observeOrderMoney(store, adminWith(null), noBill, cfg(), opts)).toEqual({ read: 1, failed: 0 });
+    expect(await store.getOrderMoney('A')).toMatchObject({ done: 1, facts_json: null, sum_json: null });
+  });
+  it('stores and writes nothing personal', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedProduct(store, 'P1', 'SKU1', 'V1', 10.19);
+    await seedOrder(store, 'A');
+    await store.addOrderEvent('A', 'freight-quoted', QUOTED);
+    await observeOrderMoney(store, adminWith(shopifyOrder()), noBill, cfg(), opts);
+    const written = JSON.stringify(await store.getOrderMoney('A')) + JSON.stringify(await store.listOrderEvents('A'));
+    expect(written).not.toMatch(/Jane|High St|E1 1AA|07000000000/);
+  });
+  it('acts on nothing: the order, its holds and its status are as they were', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedOrder(store, 'A', { status: 'held', holdReasons: ['high-risk'] });
+    const before = await store.getOrder('A');
+    await observeOrderMoney(store, adminWith(shopifyOrder({ risk: { recommendation: 'CANCEL' } })), noBill, cfg(), opts);
+    expect(await store.getOrder('A')).toEqual(before);
+  });
+});
+
+describe('nextMoneyRead', () => {
+  const base = { ageHours: 1, status: 'queued' as const, hasCjOrder: false, feeRecorded: false, billRead: false, billPaid: false };
+  it('reads a new order every 15 minutes, then every 6 hours', () => {
+    expect(nextMoneyRead(base)).toEqual({ done: false, afterMinutes: 15 });
+    expect(nextMoneyRead({ ...base, ageHours: 3 })).toEqual({ done: false, afterMinutes: 360 });
+  });
+  it('is done when the fee and the CJ side are settled', () => {
+    expect(nextMoneyRead({ ...base, status: 'fulfilled', hasCjOrder: true, feeRecorded: true, billRead: true })).toEqual({ done: true });
+    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'awaiting-payment', hasCjOrder: true, billRead: true, billPaid: true })).toEqual({ done: true });
+    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'cancelled' })).toEqual({ done: true });
+  });
+  it('keeps reading an unpaid CJ order, and a fee that may still arrive', () => {
+    expect(nextMoneyRead({ ...base, ageHours: 60, status: 'awaiting-payment', hasCjOrder: true, billRead: true })).toEqual({ done: false, afterMinutes: 360 });
+    expect(nextMoneyRead({ ...base, ageHours: 20, status: 'cancelled' })).toEqual({ done: false, afterMinutes: 360 });
+  });
+  it('stops after 45 days whatever else', () => {
+    expect(nextMoneyRead({ ...base, ageHours: 45 * 24 + 1 })).toEqual({ done: true });
+  });
+});
+
+describe('quotedLiveFromTrail', () => {
+  it('reads the newest quote line', () => {
+    const line = (usd: number) => ({ kind: 'freight-quoted', detail: freightQuotedDetail('CN', 'GB', 2, { priceUsd: usd, days: '8-12', name: 'CJPacket' }, null) });
+    expect(quotedLiveFromTrail([line(4), { kind: 'gate-passed', detail: null }, line(5.94)])).toEqual({ from: 'CN', to: 'GB', liveUsd: 5.94 });
+    expect(quotedLiveFromTrail([{ kind: 'freight-quoted', detail: 'something else' }])).toBeNull();
+    expect(quotedLiveFromTrail([])).toBeNull();
+  });
+});
+
+describe('storedUnitPriceUsd', () => {
+  const d = (variants: CjDetail['variants']): CjDetail => ({ pid: 'P', nameEn: 'X', images: [], descriptionHtml: '', variants, listedNum: 1, categoryName: 'c' });
+  it('matches by sku, falls back to the only size, and refuses to guess between sizes', () => {
+    expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 4, sku: 'S1' }, { vid: 'b', name: 'M', sellPriceUsd: 6, sku: 'M1' }]), 'M1')).toBe(6);
+    expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 4, sku: 'S1' }]), 'OTHER')).toBe(4);
+    expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 4, sku: 'S1' }, { vid: 'b', name: 'M', sellPriceUsd: 6, sku: 'M1' }]), 'OTHER')).toBeNull();
+    expect(storedUnitPriceUsd(d([{ vid: 'a', name: 'S', sellPriceUsd: 0, sku: 'S1' }]), 'S1')).toBeNull();
+  });
+});

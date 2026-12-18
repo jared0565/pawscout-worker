@@ -16,6 +16,7 @@ import { applyCancel, type OwnerAlert } from './order-cancel';
 import { freightForVariant } from './variant-freight';
 import { customerTrackingUrl, customerCarrierName } from './tracking-link';
 import { freightQuotedDetail, FREIGHT_HOLD_PREFIX, approvedFreightUsd } from './freight-trail';
+import { observeOrderMoney } from './order-money-run';
 
 // W-FULFIL Stage B: turn queued orders into paid CJ orders, then write tracking
 // back to Shopify. The money leg (createOrder + payBalance) only runs when
@@ -137,7 +138,8 @@ const ALLOWED_FROM_TEXT = {
 
 /** Consecutive ticks that ended in a freight-unreadable line. The gate-passed
  *  and stock-ok lines a tick writes on its way to the quote say nothing about
- *  the quote, so they do not break the run, and neither do the markers the
+ *  the quote, so they do not break the run, and neither do the money-read
+ *  lines the money observer writes at the end of a run, nor the markers the
  *  retry sweep writes for another alert on this order. Anything else does,
  *  including this alert's own markers (`guardedSubject` is its subject), so a
  *  run of failures gets one alert, not one per tick from the fourth on (the
@@ -148,7 +150,7 @@ async function countTrailingFreightFailures(store: TenantStore, shopifyOrderId: 
   for (let i = events.length - 1; i >= 0; i--) {
     const kind = events[i].kind;
     if (kind === 'freight-unreadable') n++;
-    else if (kind !== 'gate-passed' && kind !== 'stock-ok' && !isOtherAlertMarker(events[i], guardedSubject)) break;
+    else if (kind !== 'gate-passed' && kind !== 'stock-ok' && kind !== 'money-read' && !isOtherAlertMarker(events[i], guardedSubject)) break;
   }
   return n;
 }
@@ -1443,6 +1445,14 @@ export async function runOrderPipelineForShop(env: Env, vault: Vault, shop: stri
     if (a.matched) console.log(`affiliate attribution for ${shop}: ${a.matched} matched of ${a.scanned} scanned`);
   } catch (e) {
     console.warn(`affiliate attribution failed for ${shop}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  // See the money (part 1a): read and record each order's own profit. It runs
+  // last and acts on nothing; a failure here never affects the pipeline
+  // result or the job stamp below.
+  try {
+    await observeOrderMoney(store, admin, cj, cfg);
+  } catch {
+    console.warn(`order money observer failed for ${shop}`);
   }
   // Console health stamp (Glance): record the completed run; best-effort.
   try { await store.putSearchCache(JOB_STAMP_PIPELINE, new Date().toISOString(), JOB_STAMP_TTL_DAYS); } catch { /* never affects the pipeline result */ }
