@@ -4,7 +4,7 @@
 // validated version. These tests pin the version string and the migrated
 // inventory input shape so neither can drift silently.
 import { describe, it, expect } from 'vitest';
-import { makeAdminGraphql, ADMIN_API_VERSION } from '../src/shopify-admin';
+import { makeAdminGraphql, ADMIN_API_VERSION, AdminGraphqlError, AdminHttpError } from '../src/shopify-admin';
 import { setInventoryQuantities } from '../src/proxy/inventory';
 import type { AdminGraphql } from '../src/shopify-admin';
 
@@ -66,6 +66,35 @@ describe('makeAdminGraphql throttle retry', () => {
     const admin = makeAdminGraphql('a.myshopify.com', 'tok', fetchImpl, noSleep);
     await expect(admin('q')).rejects.toThrow(/[Tt]hrottl/);
     expect(calls).toBe(4);
+  });
+
+  // Order flow part 1b: a cancel with a full refund cannot be taken back, and
+  // orderCancel carries no idempotency key. A call marked `once` is therefore
+  // never sent again after an answer that leaves it unknown whether Shopify
+  // ran it (a 5xx). A 429 and a throttle error mean Shopify turned the call
+  // away before running it, so those keep their retries.
+  it('a call marked once is never re-sent after a server error, and still retries what Shopify turned away', async () => {
+    let calls = 0;
+    const fail = (async () => { calls++; return new Response('x', { status: 502 }); }) as unknown as typeof fetch;
+    const e = await makeAdminGraphql('a.myshopify.com', 'tok', fail, noSleep)('mutation { x }', {}, { once: true }).catch((x: unknown) => x);
+    expect([calls, e instanceof AdminHttpError && e.status, (e as Error).message]).toEqual([1, 502, 'Shopify HTTP 502']);
+
+    let limited = 0;
+    const busy = (async () => { limited++; return new Response('x', { status: 429 }); }) as unknown as typeof fetch;
+    await expect(makeAdminGraphql('a.myshopify.com', 'tok', busy, noSleep)('mutation { x }', {}, { once: true })).rejects.toThrow('Shopify HTTP 429');
+    expect(limited).toBe(4);
+
+    let throttled = 0;
+    const t = (async () => { throttled++; return new Response(JSON.stringify({ errors: [{ message: 'Throttled', extensions: { code: 'THROTTLED' } }] }), { status: 200 }); }) as unknown as typeof fetch;
+    await expect(makeAdminGraphql('a.myshopify.com', 'tok', t, noSleep)('mutation { x }', {}, { once: true })).rejects.toThrow('Throttled');
+    expect(throttled).toBe(4);
+  });
+
+  it('a GraphQL refusal is thrown with its codes and its message unchanged', async () => {
+    const fetchImpl = (async () => new Response(JSON.stringify({ errors: [{ message: 'Access denied for orderCancel field.', extensions: { code: 'ACCESS_DENIED' } }, { message: 'second' }] }), { status: 200 })) as unknown as typeof fetch;
+    const e = await makeAdminGraphql('a.myshopify.com', 'tok', fetchImpl, noSleep)('mutation { x }').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(AdminGraphqlError);
+    expect([(e as AdminGraphqlError).message, (e as AdminGraphqlError).codes]).toEqual(['Access denied for orderCancel field.; second', ['ACCESS_DENIED', '']]);
   });
 });
 

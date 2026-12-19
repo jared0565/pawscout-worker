@@ -10,7 +10,29 @@ import { defaultFetch } from './safe-fetch';
  *  rerun it against the next version before bumping this constant). */
 export const ADMIN_API_VERSION = '2026-04';
 
-export type AdminGraphql = (query: string, variables?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+/** `opts.once`: for a call that must not run twice and carries no idempotency
+ *  key (cancelling an order with a refund). It is never sent again after an
+ *  answer that leaves it unknown whether Shopify ran it. */
+export type AdminGraphql = (query: string, variables?: Record<string, unknown>, opts?: { once?: boolean }) => Promise<Record<string, unknown>>;
+
+/** Shopify answered HTTP 200 with a GraphQL `errors` list. The message is the
+ *  errors' own messages joined, as it always was; `codes` holds each error's
+ *  `extensions.code`, or '' where it has none, so a caller can tell a refusal
+ *  (access denied, a bad field) from a server fault without reading the words. */
+export class AdminGraphqlError extends Error {
+  constructor(message: string, readonly codes: string[]) {
+    super(message);
+  }
+}
+
+/** Shopify answered with an HTTP status that is not a success. The message is
+ *  `Shopify HTTP <status>`, as it always was. A request that got no answer at
+ *  all still throws whatever `fetch` threw. */
+export class AdminHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`Shopify HTTP ${status}`);
+  }
+}
 
 /** Minimal Admin GraphQL caller bound to a shop + offline token.
  *
@@ -20,7 +42,13 @@ export type AdminGraphql = (query: string, variables?: Record<string, unknown>) 
  * that product's reprice). Retried: HTTP 429, HTTP 5xx, and Shopify's GraphQL
  * cost-limit error (HTTP 200 with a THROTTLED `errors` entry). Real GraphQL
  * errors and other 4xx still throw immediately - only genuinely transient
- * conditions are retried. `sleep` is injectable so tests run without real waits. */
+ * conditions are retried. `sleep` is injectable so tests run without real waits.
+ *
+ * A call marked `once` (third argument) is never re-sent after an HTTP 5xx:
+ * that answer leaves it unknown whether Shopify ran the call, so it is thrown
+ * at once and the caller reads the result back instead. An HTTP 429 and a
+ * THROTTLED error mean Shopify turned the call away BEFORE running it, so
+ * those keep their backoff and retries even for a `once` call. */
 export function makeAdminGraphql(
   shop: string,
   accessToken: string,
@@ -28,7 +56,7 @@ export function makeAdminGraphql(
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
 ): AdminGraphql {
   const MAX_ATTEMPTS = 4;
-  return async (query, variables = {}) => {
+  return async (query, variables = {}, opts = {}) => {
     // Idempotency (Admin API 2026-04): inventory + refund mutations are REJECTED at
     // runtime ("The @idempotent directive is required for this mutation") unless the
     // field carries @idempotent(key:). Mint the key ONCE here, before the retry loop,
@@ -52,12 +80,12 @@ export function makeAdminGraphql(
       // HTTP-level throttle (429) or transient server error (5xx): back off and retry.
       if (resp.status === 429 || resp.status >= 500) {
         lastError = `Shopify HTTP ${resp.status}`;
-        if (attempt === MAX_ATTEMPTS - 1) throw new Error(lastError);
+        if (attempt === MAX_ATTEMPTS - 1 || (opts.once === true && resp.status >= 500)) throw new AdminHttpError(resp.status);
         const retryAfter = Number(resp.headers.get('Retry-After'));
         await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 500 * 2 ** attempt);
         continue;
       }
-      if (!resp.ok) throw new Error(`Shopify HTTP ${resp.status}`);
+      if (!resp.ok) throw new AdminHttpError(resp.status);
       const data = (await resp.json()) as {
         data?: Record<string, unknown>;
         errors?: { message: string; extensions?: { code?: string } }[];
@@ -70,7 +98,12 @@ export function makeAdminGraphql(
         await sleep(500 * 2 ** attempt);
         continue;
       }
-      if (data.errors?.length) throw new Error(data.errors.map((e) => e.message).join('; '));
+      if (data.errors?.length) {
+        throw new AdminGraphqlError(
+          data.errors.map((e) => e.message).join('; '),
+          data.errors.map((e) => (typeof e.extensions?.code === 'string' ? e.extensions.code : ''))
+        );
+      }
       return data.data ?? {};
     }
     throw new Error(lastError);
