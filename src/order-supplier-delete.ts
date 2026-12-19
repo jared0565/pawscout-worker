@@ -23,7 +23,7 @@ export type SupplierOrderDeleter = Pick<CjClient, 'findOrderByNumber' | 'deleteO
 
 export type SupplierDeleteResult =
   | { ok: true; cjOrderId: string; before: string; after: string }
-  | { ok: false; code: 409 | 502; error: string };
+  | { ok: false; code: 409 | 502; error: string; gone?: true };   // gone: CJ already shows the order CANCELLED or TRASH
 
 const DELETABLE: ReadonlySet<string> = new Set(['CREATED', 'IN_CART']);
 const GONE: ReadonlySet<string> = new Set(['CANCELLED', 'TRASH']);
@@ -31,7 +31,7 @@ const GONE: ReadonlySet<string> = new Set(['CANCELLED', 'TRASH']);
 /** Why this row's supplier order may not be deleted, from the row alone; null
  *  when CJ may be asked. Checked before any call to CJ. */
 export function supplierDeleteRefusal(order: OrderRow): string | null {
-  if (order.status !== 'cancelled') return "Only a cancelled order's supplier order can be deleted at CJ. Cancel the order first.";
+  if (order.status !== 'cancelled') return "Only a cancelled order's supplier order can be deleted with Delete at CJ. Reload the list.";
   if (order.owner_paid_at) return 'You marked this order as paid at the supplier, and CJ does not delete a paid order. Ask CJ to cancel and refund it.';
   return null;
 }
@@ -39,6 +39,16 @@ export function supplierDeleteRefusal(order: OrderRow): string | null {
 export async function deleteSupplierOrder(store: TenantStore, cj: SupplierOrderDeleter, order: OrderRow): Promise<SupplierDeleteResult> {
   const refusal = supplierDeleteRefusal(order);
   if (refusal) return { ok: false, code: 409, error: refusal };
+  return deleteAtSupplier(store, cj, order);
+}
+
+/** The delete at CJ itself, with every check on CJ's side and none on the
+ *  row: for a caller that has its own reason to remove the supplier order of
+ *  an order that is not cancelled (the combined "Delete at CJ, cancel and
+ *  refund" press, order flow part 1b). A failure because CJ already shows the
+ *  order CANCELLED or TRASH carries `gone: true`: for that caller it is as
+ *  good as a delete. */
+export async function deleteAtSupplier(store: TenantStore, cj: SupplierOrderDeleter, order: OrderRow): Promise<SupplierDeleteResult> {
   const number = order.shopify_order_id;
 
   let found: Awaited<ReturnType<SupplierOrderDeleter['findOrderByNumber']>>;
@@ -55,7 +65,7 @@ export async function deleteSupplierOrder(store: TenantStore, cj: SupplierOrderD
     // stops offering the button. #1001 was put in TRASH by hand at CJ, and a
     // press after an unconfirmed delete can find it gone by then.
     await store.addOrderEvent(number, 'supplier-order-gone', `${found.cjOrderId} ${status}`);
-    return { ok: false, code: 409, error: `CJ already shows this order as ${status}, so there is nothing to delete.` };
+    return { ok: false, code: 409, error: `CJ already shows this order as ${status}, so there is nothing to delete.`, gone: true };
   }
   if (found.paymentDate) return { ok: false, code: 409, error: `CJ shows a payment on this order (${found.paymentDate}), so it cannot be deleted. Ask CJ to cancel and refund it.` };
   if (!DELETABLE.has(status)) {

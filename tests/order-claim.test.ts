@@ -161,4 +161,17 @@ describe('one actor at a time on an order', () => {
     expect((await store.listDecliningOrders()).map((o) => o.shopify_order_id)).toEqual(['A1', 'A2']);
     expect(await new TenantStore(env.DB, 'other.myshopify.com').listDecliningOrders()).toEqual([]);
   });
+
+  // The combined button is offered only once a cancel and refund has worked
+  // on this shop (my call 16): this is the one read that says so.
+  it('hasDeclinedOrder is true only once an order of this shop is declined', async () => {
+    await seed('N1', 'held');
+    await seed('N2', 'held');
+    expect(await store.beginDecline('N2', ['held'], at(0))).toBe('begun');
+    expect(await store.hasDeclinedOrder()).toBe(false);   // a held and a declining order
+    expect(await store.claimDecline('N2', at(0), at(2))).toBe(true);
+    expect(await store.endDecline('N2', at(2), 'declined', [], at(1))).toBe(true);
+    expect(await store.hasDeclinedOrder()).toBe(true);
+    expect(await new TenantStore(env.DB, 'other.myshopify.com').hasDeclinedOrder()).toBe(false);
+  });
 });

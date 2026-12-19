@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { TenantStore } from '../src/tenant-store';
+import { Vault } from '../src/vault';
 import { collectSystemStates, type SystemStatesReport } from '../src/system-states';
 import { DEFAULT_INBOX, INBOX_LABELS } from '../src/inbox/types';
 import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL, type Env } from '../src/types';
@@ -134,6 +135,46 @@ describe('granted-scope states', () => {
     expect(states.get('conn.shopify.scopes')?.on).toBeNull();
     expect(states.get('conn.shopify.redirects')?.on).toBeNull();
     expect(states.get('conn.shopify.redirects')?.value).toBe('Unknown');
+  });
+
+  // Order flow part 1b: whether Cancel and refund can work is one line in the
+  // register, read from Shopify's live grant with the probe already made.
+  it('the cancel and refund permission is "Not probed" without a usable token, never MISSING', async () => {
+    await seed();
+    const r = await collectSystemStates(BARE_ENV(), new TenantStore(env.DB, SHOP));
+    const st = flat(r as SystemStatesReport).get('conn.shopify.orderCancel')!;
+    expect([st.value, st.on, st.source]).toEqual(['Not probed', null, 'Admin API currentAppInstallation.accessScopes']);
+  });
+
+  describe('with a token the vault can open', () => {
+    async function seedOpenable() {
+      const s = await seed();
+      const vault = await Vault.fromMasterKey(env.PAWSCOUT_MASTER_KEY);
+      const dek = await vault.newTenantDek();
+      await s.upsertTenant({ accessTokenEnc: await vault.seal(dek, 'shpat_test'), dekWrapped: dek, scopes: 'read_products' });
+      return s;
+    }
+    const shopifyAnswers = (body: unknown) => (async () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch;
+    const granted = (...handles: string[]) => ({ data: { currentAppInstallation: { accessScopes: handles.map((handle) => ({ handle })) } } });
+    const cancelState = async (f: typeof fetch) =>
+      flat(await collectSystemStates(BARE_ENV(), await seedOpenable(), f) as SystemStatesReport).get('conn.shopify.orderCancel')!;
+
+    it('reads Granted when Shopify lists write_orders', async () => {
+      const st = await cancelState(shopifyAnswers(granted('read_orders', 'write_orders')));
+      expect([st.value, st.on]).toEqual(['Granted', true]);
+    });
+
+    it('reads MISSING, with what to do, when Shopify does not list it', async () => {
+      const st = await cancelState(shopifyAnswers(granted('read_orders', 'write_products')));
+      expect([st.value, st.on]).toEqual(['MISSING', false]);
+      expect(st.detail).toBe("write_orders is not granted: Cancel and refund answers that it has no permission. Add it in the app's Versions page, then click Update in the shop.");
+    });
+
+    it('reads "Probe failed", never MISSING, when Shopify cannot be asked', async () => {
+      const st = await cancelState(shopifyAnswers({ errors: [{ message: 'Internal error' }] }));
+      expect([st.value, st.on]).toEqual(['Probe failed', null]);
+      expect(st.detail).toContain('Internal error');
+    });
   });
 
   it('names the Admin API, not tenants.scopes, as the source', async () => {

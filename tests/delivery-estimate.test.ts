@@ -60,7 +60,7 @@ describe('CjClient.getDispatch', () => {
 describe('orderStatusAgent delivery estimate', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-  const ORDER = { name: '#1004', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-11-30', tracking: { number: 'QP343982701GB', company: null, url: null } };
+  const ORDER = { name: '#1004', displayFulfillmentStatus: 'FULFILLED', financialStatus: 'PAID', createdAt: '2026-11-30', cancelledAt: null, tracking: { number: 'QP343982701GB', company: null, url: null } };
   const QUOTE = 'CN->GB, 1 unit: live USD 13.95 via CJPacket Special line (5-9 days); allowed for USD 4.25';
   const row = { shopify_order_id: '8710297911634', order_name: '#1004', status: 'fulfilled', hold_reasons: '[]', cj_order_id: 'SD2612011345120640100' };
   const storeWith = (events: { kind: string; detail: string | null }[]) => ({

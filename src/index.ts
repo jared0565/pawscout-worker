@@ -48,7 +48,8 @@ import { cancelledOrderId, refundInfo, applyCancel, applyRefund, type OwnerAlert
 import { alertOwner } from './owner-alert';
 import { deliverOrderAlert, recordAlertDue } from './order-alert';
 import { deleteSupplierOrder, supplierDeleteRefusal } from './order-supplier-delete';
-import { ORDER_ACTIONS, ORDER_ACTION_LABELS, allowedOrderActions, NOT_ALLOWED_TEXT, BUSY_TEXT, MOVED_ON_TEXT } from './order-actions';
+import { ORDER_ACTIONS, ORDER_ACTION_LABELS, allowedOrderActions, NOT_ALLOWED_TEXT, BUSY_TEXT, MOVED_ON_TEXT, CANCEL_SCOPE_MISSING_TEXT } from './order-actions';
+import { pressDecline, type DeclineDeps } from './order-decline';
 import { onWebhookFailure } from './webhook-retry';
 import { validateGatesPayload, validatePricingPayload, validateLlmPayload, validateModelMenuPayload, validateAddonsPayload, validateCollectionMap, validatePartnerPayload, validateSelfServePayload } from './validate';
 import { sendEmail, SENDING_DOMAIN } from './email';
@@ -85,7 +86,7 @@ import { firecrawlCjSearch } from './firecrawl';
 import { handleAffiliateApply, renderApplyForm, renderTermsPage, GENERIC_APPLY_MESSAGE, type ApplyFields } from './affiliate/apply';
 import { handleAffiliateVerify, EXPIRED_HTML as AFFILIATE_VERIFY_EXPIRED_HTML } from './affiliate/verify';
 import { runAffiliateScreenSweep } from './affiliate/screen';
-import { runScopeWatch } from './shopify-scopes';
+import { runScopeWatch, probeGrantedScopes, missingScopes, ORDER_CANCEL_SCOPES } from './shopify-scopes';
 import { getApplicationsConsole, approveApplicationAnyway, declineApplicationById } from './affiliate/console';
 import { defaultFetch } from './safe-fetch';
 import { handlePortalLogin, handlePortalGet, handlePortalData, SESSION_COOKIE_NAME, SESSION_COOKIE_PATH, SESSION_MAX_AGE_SECONDS, PORTAL_DARK_HTML, GENERIC_LOGIN_HTML } from './affiliate/portal';
@@ -1693,6 +1694,9 @@ app.post('/api/orders', async (c) => {
   // cjGone: CJ is known to show the supplier order as gone, so the console no
   // longer offers Delete at CJ for it (src/order-supplier-delete.ts).
   const gone = await store.supplierGoneOrderIds();
+  // cancelProven: a cancel and refund has worked on this shop at least once,
+  // which is what the combined button waits for. One read for the whole list.
+  const cancelProven = await store.hasDeclinedOrder();
   // invoice: the sales invoice on record for the order, if one was made.
   const invoices = await listSalesInvoices(store);
   const listed = await store.listOrders(null, 50);
@@ -1712,7 +1716,7 @@ app.post('/api/orders', async (c) => {
       ownerPaidAt: o.owner_paid_at ?? null, cjGone: gone.has(o.shopify_order_id),
       // actions: the buttons this order may have now, with their words. The
       // page draws exactly these, and /api/order-action refuses any other.
-      actions: allowedOrderActions(o, { cjGone: gone.has(o.shopify_order_id) }).map((a) => ({ act: a, label: ORDER_ACTION_LABELS[a] })),
+      actions: allowedOrderActions(o, { cjGone: gone.has(o.shopify_order_id), cancelProven }).map((a) => ({ act: a, label: ORDER_ACTION_LABELS[a] })),
       invoice: invoices.get(o.shopify_order_id) ?? null,
       money, moneyText: moneyRowText(money)
     };
@@ -1902,9 +1906,10 @@ app.post('/api/freight-quote', async (c) => {
   }
 });
 // The owner's buttons on an order: release, hold, stop in PawScout only,
-// "I paid this" and its undo, and deleting a cancelled order's supplier order
-// at CJ. One table (src/order-actions.ts) says which button an order may have
-// in which state, and anything else is refused here, whatever the page sends
+// cancel and refund (with or without deleting an unpaid CJ order first), "I
+// paid this" and its undo, and deleting a cancelled order's supplier order at
+// CJ. One table (src/order-actions.ts) says which button an order may have in
+// which state, and anything else is refused here, whatever the page sends
 // (order flow part 1b, spec 7.16).
 app.post('/api/order-action', async (c) => {
   const s = await shopOf(c); if (typeof s !== 'string') return s;
@@ -1952,7 +1957,34 @@ app.post('/api/order-action', async (c) => {
   }
   // Every other button is in the table, read from the order as it is now.
   const cjGone = (await store.supplierGoneOrderIds()).has(id);
-  if (!allowedOrderActions(order, { cjGone }).includes(action)) return c.json({ ok: false, error: NOT_ALLOWED_TEXT }, 409);
+  const cancelProven = await store.hasDeclinedOrder();
+  if (!allowedOrderActions(order, { cjGone, cancelProven }).includes(action)) return c.json({ ok: false, error: NOT_ALLOWED_TEXT }, 409);
+  if (action === 'cancel-refund' || action === 'cj-delete-cancel-refund') {
+    // Cancel and refund (spec 7.8). The cancel refunds the customer in full
+    // and cannot be taken back, so everything that can refuse does so BEFORE
+    // anything is marked on the order: Shopify must be reachable, PawScout
+    // must hold the permission to cancel, and CJ must be connected, because
+    // CJ is asked first. Only then is the order taken (inside pressDecline),
+    // and only after that is anything asked of CJ or deleted there.
+    let admin: Awaited<ReturnType<typeof adminForShop>> = null;
+    try { admin = await adminForShop(c.env, store); } catch { admin = null; }
+    if (!admin) return c.json({ ok: false, error: 'Shopify connection unavailable' }, 409);
+    // "Shopify could not be asked" is not "the permission is missing".
+    const probe = await probeGrantedScopes(admin);
+    if (!probe.ok) return c.json({ ok: false, error: `Shopify could not be asked which permissions PawScout holds (${probe.error}). Nothing was changed. Try again.` }, 502);
+    if (missingScopes(probe.granted, ORDER_CANCEL_SCOPES).length) return c.json({ ok: false, error: CANCEL_SCOPE_MISSING_TEXT }, 409);
+    if (!(await store.getSupplierCredential('cj'))) return c.json({ ok: false, error: 'CJ not connected' }, 409);
+    const vault = await Vault.fromMasterKey(c.env.PAWSCOUT_MASTER_KEY);
+    const f = cjFetchFromEnv(c.env);
+    const cj = new CjClient(() => new CjTokenManager(store, vault, f).getToken(), f);
+    const cfg = await store.getConfig();
+    if (!cfg) return c.json({ ok: false, error: 'Tenant not found' }, 404);
+    const deps: DeclineDeps = { store, admin, cj, send: (subject, text) => alertOwner(c.env, cfg, subject, text), shop: s };
+    const r = await pressDecline(deps, order, action);
+    if ('refused' in r) return c.json({ ok: false, error: r.refused === 'busy' ? BUSY_TEXT : MOVED_ON_TEXT }, 409);
+    const after = await store.getOrder(id);
+    return c.json({ ok: true, state: r.state, text: r.text, status: after?.status ?? order.status });
+  }
   // Release, hold and stop each move the order with ONE conditional write, so
   // a press that lands while the order run holds the order, or after the order
   // has left the state the button was drawn for, changes nothing.
@@ -1961,8 +1993,7 @@ app.post('/api/order-action', async (c) => {
     hold: { from: ['queued'], to: 'held' },
     stop: { from: ['queued', 'held', 'error'], to: 'cancelled' }
   } as const;
-  // The table names no other action in this part: the two cancel-and-refund
-  // buttons are refused until the ending behind them exists.
+  // Every action but these three has answered above; this keeps the types honest.
   if (action !== 'release' && action !== 'hold' && action !== 'stop') return c.json({ ok: false, error: NOT_ALLOWED_TEXT }, 409);
   const move = moves[action];
   const moved = await store.moveOrder(id, move.from, move.to, new Date().toISOString());

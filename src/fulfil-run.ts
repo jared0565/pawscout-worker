@@ -13,6 +13,7 @@ import { resolveLogistics } from './logistics';
 import { alertOwner } from './owner-alert';
 import { deliverOrderAlert, isOtherAlertMarker, recordAlertDue, retryOrderAlerts, type AlertSend } from './order-alert';
 import { applyCancel, type OwnerAlert } from './order-cancel';
+import { resumeDeclines } from './order-decline';
 import { freightForVariant } from './variant-freight';
 import { customerTrackingUrl, customerCarrierName } from './tracking-link';
 import { freightQuotedDetail, FREIGHT_HOLD_PREFIX, approvedFreightUsd } from './freight-trail';
@@ -787,7 +788,7 @@ export async function processDueOrders(
             const name = o.order_name ?? o.shopify_order_id;
             await deliverOrderAlert(store, o.shopify_order_id, {
               subject: `Order ${name}: the supplier has no delivery channel for it`,
-              text: `Order ${name} is held. The supplier offers no delivery channel ${origin}->${dest} for its ${unitsText(units)}. Nothing has been sent to the supplier. Check the route at the supplier, then release or cancel the order in the console.`
+              text: `Order ${name} is held. The supplier offers no delivery channel ${origin}->${dest} for its ${unitsText(units)}. Nothing has been sent to the supplier. Check the route at the supplier, then press Release in the console, or Cancel and refund.`
             }, opts.alert);
           }
           continue;
@@ -816,17 +817,17 @@ export async function processDueOrders(
               const against = allowedUsd == null ? `and there is no synced ${origin}->${dest} rate to check it against` : `against ${usd(allowedUsd)} allowed for ${ALLOWED_FROM_TEXT[allowed.from]}`;
               notice = {
                 subject: allowedUsd == null ? `Order ${name}: the supplier's delivery cost could not be compared` : `Order ${name}: the supplier's delivery cost is above what was allowed for`,
-                text: `Order ${name} is held. The supplier quotes ${usd(live.priceUsd)} (${channel}) to deliver its ${basket}, ${against}. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.`
+                text: `Order ${name} is held. The supplier quotes ${usd(live.priceUsd)} (${channel}) to deliver its ${basket}, ${against}. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or press Cancel and refund.`
               };
             } else if (approvedUsd == null) {
               notice = {
                 subject: `Order ${name}: the delivery cost approved at release could not be found`,
-                text: `Order ${name} is held again. It was released from a delivery cost hold, but the figure that hold showed could not be found in its timeline, so PawScout cannot tell whether the supplier's quote of ${usd(live.priceUsd)} (${channel}) for its ${basket} is the cost that was approved. Nothing has been sent to the supplier. Release the order in the console to approve this figure and book it, or cancel it.`
+                text: `Order ${name} is held again. It was released from a delivery cost hold, but the figure that hold showed could not be found in its timeline, so PawScout cannot tell whether the supplier's quote of ${usd(live.priceUsd)} (${channel}) for its ${basket} is the cost that was approved. Nothing has been sent to the supplier. Release the order in the console to approve this figure and book it, or press Cancel and refund.`
               };
             } else {
               notice = {
                 subject: `Order ${name}: the supplier's delivery cost rose above the figure approved at release`,
-                text: `Order ${name} is held again. The supplier now quotes ${usd(live.priceUsd)} (${channel}) to deliver its ${basket}, above the ${usd(approvedUsd)} approved when the order was released. Nothing has been sent to the supplier. Release the order in the console to approve the new figure and book it, or cancel it.`
+                text: `Order ${name} is held again. The supplier now quotes ${usd(live.priceUsd)} (${channel}) to deliver its ${basket}, above the ${usd(approvedUsd)} approved when the order was released. Nothing has been sent to the supplier. Release the order in the console to approve the new figure and book it, or press Cancel and refund.`
               };
             }
             await deliverOrderAlert(store, o.shopify_order_id, notice, opts.alert);
@@ -1301,6 +1302,16 @@ export async function recheckUnsettledSupplierOrders(
   const pages = Math.ceil(count / max);
   const page = Math.floor(now.getTime() / 900_000) % pages;
   const rows = await store.listUnsettledSupplierOrders(max, page * max);
+  // Orders whose supplier order the trail shows deleted or gone (spec 7.8
+  // step 8): such a held or error order is still stopped below, but nobody is
+  // told "a supplier order exists" for it. Read once per run; if it cannot be
+  // read, no order counts as gone and the alerts go out as before.
+  let supplierGone = new Set<string>();
+  try {
+    supplierGone = await store.supplierGoneOrderIds();
+  } catch (e) {
+    console.warn(`unsettled supplier order recheck: gone supplier orders not read: ${e instanceof Error ? e.message : String(e)}`);
+  }
 
   for (const o of rows) {
     checked++;
@@ -1364,7 +1375,10 @@ export async function recheckUnsettledSupplierOrders(
           // that looks handled and an owner who was never told. A marker
           // that cannot be recorded leaves the row exactly as it was, for
           // the next run to try again.
-          const alert = o.cj_order_id ? stoppedWithSupplierOrder(o.order_name ?? o.shopify_order_id, o.cj_order_id, decision.reason) : null;
+          // An order waiting for payment has a live supplier order by what
+          // its status means, whatever an older trail line says.
+          const supplierOrderCounts = o.status === 'awaiting-payment' || !supplierGone.has(o.shopify_order_id);
+          const alert = o.cj_order_id && supplierOrderCounts ? stoppedWithSupplierOrder(o.order_name ?? o.shopify_order_id, o.cj_order_id, decision.reason) : null;
           if (alert && !(await recordAlertDue(store, o.shopify_order_id, alert))) {
             console.warn(`stop not written for ${o.order_name ?? o.shopify_order_id}: the alert could not be recorded first`);
             continue;
@@ -1482,11 +1496,21 @@ export async function runOrderPipelineForShop(env: Env, vault: Vault, shop: stri
   } catch (e) {
     console.warn(`unsettled supplier order recheck failed for ${shop}: ${e instanceof Error ? e.message : String(e)}`);
   }
+  // The CJ client, or none for a shop with no CJ credential.
+  const f = cjFetchFromEnv(env);
+  const cj = (await store.getSupplierCredential('cj')) ? new CjClient(() => new CjTokenManager(store, vault, f).getToken(), f) : null;
+  // A cancel and refund the owner started is finished here (order flow part 1b).
+  // It runs whatever fulfil.mode says, because it is the owner's own instruction,
+  // and with or without a CJ credential: without one it waits, and gives up after an hour.
+  try {
+    const d = await resumeDeclines({ store, admin, cj, send: alert, shop });
+    if (d.checked) console.log(`cancel and refund for ${shop}: checked=${d.checked} declined=${d.declined} stopped=${d.stopped} waiting=${d.waiting}`);
+  } catch (e) {
+    console.warn(`cancel and refund resume failed for ${shop}: ${e instanceof Error ? e.message : String(e)}`);
+  }
   // Everything below this line spends money at the supplier, so it needs the
   // supplier credential; everything above it does not.
-  if (!(await store.getSupplierCredential('cj'))) return null;
-  const f = cjFetchFromEnv(env);
-  const cj = new CjClient(() => new CjTokenManager(store, vault, f).getToken(), f);
+  if (!cj) return null;
   const notify = makeAwaitingPaymentNotify(env, cfg.fulfil.alertEmail);
   const notifyStockout = makeStockoutNotify(env, cfg.fulfil.alertEmail);
   const p = await processDueOrders(store, cj, admin, cfg, { ...(notify ? { notify } : {}), ...(notifyStockout ? { notifyStockout } : {}), alert });

@@ -1334,6 +1334,16 @@ export class TenantStore {
     return (r.meta.changes ?? 0) > 0;
   }
 
+  /** True when this shop has at least one order that ended as declined: a
+   *  cancel and refund has worked here, read back from Shopify. */
+  async hasDeclinedOrder(): Promise<boolean> {
+    const row = await this.db
+      .prepare(`SELECT 1 AS n FROM orders WHERE shop = ?1 AND status = 'declined' LIMIT 1`)
+      .bind(this.shop)
+      .first<{ n: number }>();
+    return !!row;
+  }
+
   /** This shop's rows that are being cancelled and refunded, oldest first
    *  (created_at, then order id), for the run that finishes what a press began. */
   async listDecliningOrders(limit = 20): Promise<OrderRow[]> {

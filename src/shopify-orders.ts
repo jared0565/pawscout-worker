@@ -8,13 +8,15 @@ export type CustomerOrder = {
   financialStatus: string;
   tracking: { number: string; company: string | null; url: string | null } | null;
   createdAt: string;
+  /** When the order was cancelled in Shopify, by anyone; null while it is not. */
+  cancelledAt: string | null;
 };
 
 const ORDERS_BY_CUSTOMER = `query pawscoutCustomerOrders($id: ID!, $first: Int!) {
   customer(id: $id) {
     orders(first: $first, sortKey: CREATED_AT, reverse: true) {
       edges { node {
-        name displayFulfillmentStatus displayFinancialStatus createdAt
+        name displayFulfillmentStatus displayFinancialStatus createdAt cancelledAt
         fulfillments(first: 1) { trackingInfo(first: 1) { number company url } }
       } }
     }
@@ -35,6 +37,7 @@ export async function recentOrdersForEmail(admin: AdminGraphql, email: string, f
       displayFulfillmentStatus: String(n.displayFulfillmentStatus ?? 'UNKNOWN'),
       financialStatus: String(n.displayFinancialStatus ?? 'UNKNOWN'),
       createdAt: String(n.createdAt ?? ''),
+      cancelledAt: typeof n.cancelledAt === 'string' && n.cancelledAt !== '' ? n.cancelledAt : null,
       // The one place every inbox reader takes the carrier and link from: the
       // supplier's channel name and addresses never reach a customer.
       tracking: t && t.number

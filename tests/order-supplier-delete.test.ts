@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { SignJWT } from 'jose';
 import { TenantStore, type OrderRow } from '../src/tenant-store';
-import { deleteSupplierOrder, supplierDeleteRefusal, type SupplierOrderDeleter } from '../src/order-supplier-delete';
+import { deleteSupplierOrder, deleteAtSupplier, supplierDeleteRefusal, type SupplierOrderDeleter } from '../src/order-supplier-delete';
 import { app } from '../src/index';
 import type { Env } from '../src/types';
 
@@ -57,8 +57,12 @@ function fakeCj(answers: Array<Found | Error>, deleteError?: Error) {
 describe('supplierDeleteRefusal', () => {
   it('refuses any order that is not cancelled, and a cancelled one the owner marked paid', async () => {
     const store = new TenantStore(env.DB, SHOP);
-    for (const s of ['held', 'queued', 'submitted', 'awaiting-payment', 'fulfilled', 'error'] as const) {
-      expect(supplierDeleteRefusal(await seed(store, `S-${s}`, s, 'SD1'))).toMatch(/Only a cancelled order/);
+    for (const s of ['held', 'queued', 'submitted', 'awaiting-payment', 'fulfilled', 'error', 'declining', 'declined'] as const) {
+      const refusal = supplierDeleteRefusal(await seed(store, `S-${s}`, s, 'SD1'));
+      expect(refusal).toMatch(/Only a cancelled order/);
+      // No button is called Cancel any more, so the sentence does not send the owner to one.
+      expect(refusal).not.toMatch(/Cancel the order first/);
+      expect(refusal).toMatch(/Reload the list\.$/);
     }
     expect(supplierDeleteRefusal(await seed(store, 'P1', 'cancelled', 'SD1', '2026-10-08T00:00:00.000Z'))).toMatch(/marked this order as paid/);
     expect(supplierDeleteRefusal(await seed(store, 'C1', 'cancelled', 'SD1'))).toBeNull();
@@ -161,7 +165,7 @@ describe('deleteSupplierOrder', () => {
       const store = new TenantStore(env.DB, SHOP);
       const o = await seed(store, 'X1', 'cancelled', 'SD-X1');
       const { cj, deletes } = fakeCj([held('X1', answered)]);
-      expect(await deleteSupplierOrder(store, cj, o)).toEqual({ ok: false, code: 409, error: `CJ already shows this order as ${status}, so there is nothing to delete.` });
+      expect(await deleteSupplierOrder(store, cj, o)).toEqual({ ok: false, code: 409, error: `CJ already shows this order as ${status}, so there is nothing to delete.`, gone: true });
       expect(deletes).toEqual([]);
       expect((await store.listOrderEvents('X1')).map((e) => [e.kind, e.detail])).toEqual([['supplier-order-gone', `SD-X1 ${status}`]]);
     });
@@ -175,6 +179,22 @@ describe('deleteSupplierOrder', () => {
     expect(r).toEqual({ ok: false, code: 502, error: 'CJ refused the delete: Param error (CJ code 1600100, /shopping/order/deleteOrder). Nothing changed in PawScout.' });
     expect(deletes).toEqual(['N-X2']);
     expect(await store.listOrderEvents('X2')).toEqual([]);
+  });
+});
+
+// Order flow part 1b: the combined button deletes an unpaid CJ order for an
+// order that is NOT cancelled yet (it is being cancelled and refunded), so the
+// delete itself is usable without the row check, and says when CJ already
+// shows the order gone.
+describe('deleteAtSupplier', () => {
+  it('deleteAtSupplier removes an unpaid CJ order for an order that is not cancelled, and says when CJ already shows it gone', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const o = await seed(store, 'K1', 'held', 'SD-K1');
+    const { cj, deletes } = fakeCj([held('K1', 'CREATED'), held('K1', 'TRASH')]);
+    expect(await deleteAtSupplier(store, cj, o)).toEqual({ ok: true, cjOrderId: 'SD-K1', before: 'CREATED', after: 'TRASH' });
+    expect(deletes).toEqual(['N-K1']);
+    const again = await deleteAtSupplier(store, fakeCj([held('K1', 'TRASH')]).cj, o);
+    expect(again).toMatchObject({ ok: false, code: 409, gone: true });
   });
 });
 

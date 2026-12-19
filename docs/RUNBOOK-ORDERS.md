@@ -32,28 +32,38 @@ refunded, PawScout stops rather than guessing.
 | `submitted` | The supplier order was created and PawScout itself has paid it. An order you paid by hand never shows this status (see `awaiting-payment` above). | Nothing normally. See the note below: once an order reaches this status, PawScout stops re-reading it against Shopify; a cancellation or refund that does reach it by webhook is still alerted. |
 | `fulfilled` | A tracking number has been written back into Shopify, and Shopify has sent the customer its own shipping notification. | Nothing. |
 | `cancelled` | This order will not be sent to the supplier. If a supplier order already existed when the cancellation happened, check whether you received one of the alerts below telling you what to do about it. | Depends on the alert, if any; see "Alerts" below. A supplier order that is still unpaid can be removed with **Delete at CJ** next to the order (see below). |
+| `declining` | PawScout is cancelling this order in Shopify and refunding the customer in full, because you pressed **Cancel and refund**. The console shows it as "being cancelled and refunded". Nothing else in PawScout touches the order while it is in this status. | Nothing to press: there is no button on it. It ends by itself, within two hours at most, as `declined`, as `held` with the reason it stopped for, or as `cancelled` (with `refund-not-confirmed` when Shopify did not show the refund). You are emailed how it ended unless you saw the answer at the press. See "Cancel and refund" below. |
+| `declined` | The order is cancelled in Shopify and refunded in full. PawScout read the order back from Shopify and Shopify showed both. The console shows it as "declined: cancelled and refunded in full". | Nothing. |
 | `error` | Something went wrong while trying to process this order, for example the supplier had no stock for one of the items, or a step failed unexpectedly. Nothing retries it by itself. You are emailed about it (see "Order `<name>` could not be sent to the supplier" below), except for a stockout, which has its own email. | Read the reason shown next to the order to understand what happened. **If the order's timeline says `failed at create` or `failed at record`, an order for it may already exist at the supplier** (the request can reach the supplier while its answer is lost on the way back). Look for **the order number PawScout gives the supplier** and check whatever you find there before you retry the order. That number is the long Shopify order id: the digits at the end of the order's page address in the Shopify admin. It is not the short order name the shop shows next to the order (`#1002`), which the supplier never sees. It is the number the email about this order prints, and the number meant everywhere below by "the order number at the supplier". To retry it, press **Release** next to the order (or **Stop in PawScout only** to stop it). A retry cannot order it twice: the supplier refuses a second order under the same number (seen 2026-10-08), and when a create call fails PawScout reads the supplier back by that number and takes over a live order it finds there. The timeline then says `supplier-order-found` and the order goes to `awaiting-payment`; PawScout never pays an order it took over this way, because it did not see it being made. |
 
 Pressing Release, Hold or Stop in PawScout only in the console only changes
 PawScout's own record of the order. Stop in PawScout only (the button that was
 called Cancel until December 2026) does not cancel or refund the order in
 Shopify: the order stays open and paid there, and the customer is not
-refunded. Release does not un-cancel one. To actually cancel or refund an
-order, do it in the Shopify admin, as you always have; PawScout will then
-react to that through the gate and the webhooks described below. I paid this,
-and its undo, also only change PawScout's own record: they pay nothing and
-tell the supplier nothing.
+refunded. Release does not un-cancel one. To actually cancel and refund an
+order, press Cancel and refund (see "Cancel and refund" below), or do it in
+the Shopify admin as before; PawScout reacts to a cancel or refund made in
+the Shopify admin through the gate and the webhooks described below. I paid
+this, and its undo, also only change PawScout's own record: they pay nothing
+and tell the supplier nothing.
 
-Release, Hold and Stop in PawScout only each take a second click within 8
-seconds, as I paid this and Delete at CJ do; the first click only shows what
-the button will do. The server decides which button an order may have, and
+Release, Hold, Stop in PawScout only and the two Cancel and refund buttons
+each take a second click within 8 seconds, as I paid this and Delete at CJ
+do; the first click only shows what the button will do. The server decides which button an order may have, and
 refuses any other whatever the page sends. Today the console shows:
 
-- Hold and Stop in PawScout only next to a `queued` order;
-- Release and Stop in PawScout only next to a `held` or `error` order. There
-  is no Release once the order's supplier order is known to be deleted or gone
-  at CJ: the order still carries that supplier order's id, so releasing it
-  would ask you to pay an order that no longer exists;
+- Hold, Stop in PawScout only and Cancel and refund next to a `queued` order;
+- Release, Stop in PawScout only and Cancel and refund next to a `held` or
+  `error` order. There is no Release once the order's supplier order is known
+  to be deleted or gone at CJ: the order still carries that supplier order's
+  id, so releasing it would ask you to pay an order that no longer exists.
+  There is no Cancel and refund next to an order held as `refunded`,
+  `on-hold` or `already-fulfilled`: Shopify has already dealt with that
+  order, or will not let it be cancelled, so it is settled in the Shopify
+  admin;
+- Delete at CJ, cancel and refund, as well, next to a `held` order whose
+  cancel and refund was stopped by an unpaid order at CJ (see "Cancel and
+  refund" below for when it appears);
 - I paid this (or Not paid after all, once pressed) next to an
   `awaiting-payment` order that has a supplier order;
 - Delete at CJ next to a `cancelled` order you have not marked as paid and
@@ -116,6 +126,164 @@ refund webhook is lost, nobody will notice from PawScout's side. A `held`
 order that already has a supplier order is also not checked for tracking
 until it is released back into the queue.
 
+## Cancel and refund
+
+**Cancel and refund** cancels the order in Shopify and refunds the customer
+in full, to the payment method they paid with. It cannot be undone. It is the
+only button that changes anything in Shopify, and PawScout never does this by
+itself: it happens only when you press the button and press it again within 8
+seconds.
+
+It is offered next to a `queued`, `held` or `error` order: an order PawScout
+still holds. It is not offered next to an order that is waiting for payment
+at CJ, sent or fulfilled (cancel those in the Shopify admin as before; an
+order waiting for payment then gets Delete at CJ), nor next to one held as
+`refunded`, `on-hold` or `already-fulfilled`.
+
+The button needs Shopify's permission to cancel orders (`write_orders`).
+Settings, System states shows it as "Cancel and refund permission". Until it
+is granted, a press answers "PawScout does not have Shopify's permission to
+cancel orders yet" and changes nothing.
+
+**What happens when you press it, in order:**
+
+1. Before anything is marked on the order, PawScout checks that it can reach
+   Shopify, that it holds the permission, and that CJ is connected. If one of
+   those fails, the answer says which, and nothing has changed.
+2. The order becomes "being cancelled and refunded" (`declining`). From here
+   no other part of PawScout touches it: it is not sent to CJ, not released,
+   and a cancel or refund notice from Shopify for it is recorded in the
+   timeline and changes nothing.
+3. **CJ is asked first, always.** PawScout asks CJ whether it holds an order
+   for this purchase, by the order number PawScout gives CJ (and, when that
+   finds nothing and PawScout recorded a CJ order id, once more by that id).
+   If CJ holds a live order,
+   everything stops and nothing is cancelled or refunded: the customer is
+   never refunded while CJ could still be paid for the same purchase. An
+   order CJ shows as `TRASH` or `CANCELLED` does not stop it. An answer
+   PawScout cannot read, no answer, or an answer about a different order is
+   never taken as "CJ holds none": PawScout waits and asks again.
+4. The order is read in Shopify. Only an order that is open, paid in full and
+   not fulfilled is cancelled from here. One that Shopify no longer has, has
+   refunded (in full or in part), has fulfilled, or does not show as paid is
+   stopped with that reason and nothing is sent. One somebody already
+   cancelled in Shopify is recorded as `cancelled` and nothing is sent.
+5. The cancel is sent to Shopify, once. PawScout marks on the order that the
+   cancel is going out before it sends it. After an answer that leaves it
+   unknown whether Shopify ran the cancel, or after no answer at all, it is
+   never sent again for the same press: only reading the order back decides.
+   The one repeat is when Shopify turns the call away as too busy before
+   running it; the same cancel is then tried again, three more times at
+   most. The cancel asks Shopify for a full refund to the original payment
+   method and for Shopify's own cancellation email to the customer.
+6. The order is read back from Shopify. **Only when Shopify shows the order
+   cancelled and refunded in full does PawScout call it `declined`.** At the
+   press PawScout reads it up to three times, a couple of seconds apart;
+   after that the 15 minute run reads it once on each run.
+
+**The answers the console can give, and what to do:**
+
+| Answer | What it means | What to do |
+|---|---|---|
+| "Order `<name>` is cancelled and `<currency>` `<amount>` was refunded in full. Shopify confirmed both." | Done. The order reads "declined: cancelled and refunded in full". | Nothing. You also get the email "Order `<name>` was cancelled and refunded in full". |
+| "Order `<name>` is cancelled. Nothing had been paid for it, so nothing was refunded." | Done, for an order Shopify shows no money received on. | Nothing. |
+| "Not finished: `<reason>`. Nothing has been cancelled or refunded. PawScout tries again on each 15 minute run for up to an hour, and emails you the result." | PawScout could not get an answer it needs. The reason is one of: CJ did not answer, CJ gave an answer PawScout cannot read, CJ answered as another order, Shopify did not answer. | Wait for the email. Nothing has been sent to Shopify. |
+| "The cancel was sent to Shopify, which has not confirmed it yet. PawScout reads the order again on each 15 minute run and emails you when Shopify shows it, or after an hour if it does not." | The cancel went out and Shopify has not shown the order cancelled and refunded yet. Shopify runs a cancel as a job, so this is normal for a short while. | Wait for the email. Do not cancel it again in the Shopify admin meanwhile. |
+| "PawScout has started the cancel and refund for this order and is working on it now. It emails you the result." | The 15 minute run took the order at the same moment, or something failed after the order was taken. The run finishes it. | Wait for the email. |
+| "CJ holds an unpaid order for this purchase (`<id>`, `<status>`). Nothing was cancelled or refunded. ..." | CJ holds an order for it that is not paid and not confirmed. The order is `held` again, with the reason `cancel-refund-stopped: CJ holds an unpaid order`. | Remove that order at CJ, then press Cancel and refund again. See the combined button below. |
+| "CJ holds an order for this purchase that may be paid (`<id>`, `<status>`). Nothing was cancelled or refunded. ..." | CJ holds an order for it that is confirmed, paid or further on. The order is `held` again. | Settle it at CJ first (cancel it there, and get it refunded if it was paid), then press Cancel and refund again. |
+| "Shopify shows this order as not found / refunded / fulfilled / not paid in full, so PawScout did not cancel it. Deal with it in Shopify." | Shopify would not let this order be cancelled and refunded in full from here. The order is `held` with that reason. | Finish it in the Shopify admin. |
+| "Shopify already shows this order as cancelled, so PawScout sent no cancel for it now. Check its refund in Shopify." | Somebody cancelled it in Shopify already. The order is now `cancelled`, not declined. | Check in the Shopify admin that the refund went out. |
+| "Shopify refused the cancel (`<code>`). Nothing was cancelled or refunded. Look at the order in Shopify." | Shopify said no. PawScout then reads the order once more, and goes by that read when it shows the order cancelled after all. The order is `held` again. | Look at the order in the Shopify admin. The code `ACCESS_DENIED` means Shopify does not let PawScout cancel orders, although the permission reads as granted: nothing is wrong with the order. Cancel it in the Shopify admin; the button will not work until the app's permission is put right. |
+| "Shopify was too busy to take the cancel. Nothing was cancelled or refunded. Press Cancel and refund again." | Shopify turned the call away as too busy. | Press Cancel and refund again. |
+| "That action is not available for this order now. Reload the list." | The order is no longer in a state that has this button. | Reload the list. |
+
+A stop you are shown at the press is not also emailed: you are reading it. A
+stop the 15 minute run finds is emailed ("the cancel and refund was stopped").
+The two endings an hour after the cancel was sent are always emailed.
+
+A stop leaves the order `held` with its reason. For the stops at CJ, and for
+a refusal or no answer, the reason starts `cancel-refund-stopped` (see "Hold
+reasons" below). When Shopify's own state stopped it, the reason is the
+ordinary one: `order-missing`, `refunded`, `already-fulfilled` or `not-paid`.
+Any other reason the order was held for before is kept beside it. An earlier
+`cancel-refund-stopped` reason, and a reason naming a supplier order to pay,
+are replaced.
+
+**If it cannot be finished.** Before the cancel has been sent, PawScout gives
+up one hour after the press: the order is `held` again with
+`cancel-refund-stopped: no answer within an hour`, nothing was cancelled or
+refunded, and you press again when CJ and Shopify answer. Once the cancel has
+been sent, PawScout reads the order back for one hour. If Shopify then shows
+it cancelled but not refunded in full, the order is recorded as `cancelled`
+with `refund-not-confirmed` and you are emailed to check the refund in the
+Shopify admin. If Shopify still does not show it cancelled, or cannot be
+read, the order is `held` with
+`cancel-refund-stopped: Shopify has not shown the order cancelled` and you
+are emailed: look at the order in the Shopify admin before you press again.
+
+**An order that stays "being cancelled and refunded" for more than two hours
+means something is wrong.** Only the 15 minute run finishes a cancel the
+press could not finish, and if that run cannot open the shop's Shopify token,
+or fails for one order every time, the order stays in this status with no
+button and no email. Find such orders with
+`SELECT shopify_order_id, decline_started_at, cancel_sent_at FROM orders WHERE status = 'declining'`,
+and settle them in the Shopify admin.
+
+**The combined button, Delete at CJ, cancel and refund.** When a cancel and
+refund was stopped because CJ holds an unpaid order, the order goes back to
+`held` with that reason. Next to such an order the console also offers
+Delete at CJ, cancel and refund, which does both in one press. It asks CJ
+as always, then reads the order in Shopify before it deletes anything (so
+nothing is deleted at CJ for an order Shopify will not let PawScout cancel),
+then deletes the unpaid order at CJ under the same rules as Delete at CJ
+(only `CREATED` or `IN_CART`, no payment, and read back afterwards), and only
+when CJ shows that order gone does it cancel and refund as above. If the
+delete is refused or cannot be confirmed, nothing is cancelled or refunded,
+the order is `held` again, and the answer says why, in the words Delete at CJ
+uses. PawScout deletes at CJ only at your press: the 15 minute run never
+does.
+The combined button appears only once one cancel and refund has ended as
+declined on this shop, so that the refund half is known to work here before
+the delete half is run for it. Until then, and whenever the button is not
+shown, cancel the unpaid order inside CJ's dashboard and press Cancel and
+refund again. It is not shown for an order you marked as paid at CJ, nor once
+CJ is known to show its order as gone.
+
+**If the delete at CJ worked and the cancel did not.** The delete comes
+first and cannot be undone. If Shopify then cannot be read, refuses the
+cancel, or shows a state PawScout will not cancel, the order at CJ stays
+deleted, and every answer and email from then on ends with "The unpaid order
+at CJ, `<id>`, was deleted at your press and stays deleted." Nothing at CJ
+is left for you to remove. The order is `held` (or still "being cancelled
+and refunded" while PawScout waits for Shopify), and it has no Release any
+more, because its CJ order is gone. Cancel and refund is offered again,
+unless Shopify's own state stopped it (`refunded`, `already-fulfilled`):
+press it, or settle the order in the Shopify admin. An order CJ already showed as
+gone when PawScout came to delete it is not called deleted by PawScout: its
+timeline says `gone`.
+
+**What the customer sees.** Shopify sends the customer its own cancellation
+email; PawScout sends none. If the customer writes in while the order is
+still being cancelled, or after a cancel was stopped with one of the
+`cancel-refund-stopped` reasons, the Inbox draft says only that the team is
+looking at the order, and waits for you (`order_being_cancelled`). An order
+stopped for Shopify's own state (`order-missing`, `refunded`,
+`already-fulfilled`, `not-paid`) is answered as it was before this button
+existed. Once Shopify shows the order cancelled, the draft says so, and says
+"refunded in full" only when Shopify shows the refund; otherwise it says
+nothing about a refund and waits for you (`refund_not_confirmed`). The draft
+gives the customer no reason for the cancellation: PawScout does not know
+why you pressed the button.
+
+**Stock.** The cancel does not ask Shopify to put the units back on sale:
+PawScout holds its own stock figures, and a restock from Shopify would add
+units on top of them. The units come back on sale with the next nightly stock
+sync.
+
+**An order whose CJ order was deleted has no Release.** It can be cancelled
+and refunded, or stopped in PawScout only.
+
 ## Hold reasons
 
 Shown next to a `held` order (and, for `shopify-cancelled`, next to a
@@ -142,11 +310,17 @@ order failed, so a `held` order can show the supplier's own message too.
 | `already-fulfilled` | Shopify shows this order already fulfilled some other way, for example shipped by hand. | Check before releasing, so the supplier is not asked to ship a duplicate. |
 | `order-missing` | PawScout could not find this order in Shopify when it last checked. | Check the order directly in Shopify. |
 | `mixed-origin` | The products in this order would need to ship from more than one supplier warehouse. PawScout does not split orders across warehouses. | Decide by hand: order it from the supplier yourself, split it into separate Shopify orders, or contact the customer. |
-| `freight-mismatch` | Before booking, PawScout asks the supplier what it charges TODAY to deliver this exact basket (every line, every quantity) to the order's own country, and compares it with what was allowed for: the synced nightly rate for that route, per unit, times the units ordered (the rate the checkout delivery charge is built on). On a UK order, a product whose price was built on a higher delivery cost of its own (quoted at import on its own variant) counts at that figure instead, because its price already carries it; the route rate is one light representative product, so a heavier one would otherwise be held on every order. The live figure was above that by more than a quarter plus one dollar, or there was no figure for some line to compare with. Both figures are in the order's timeline (`freight-quoted`) and in the email. Nothing was sent to the supplier. | Look at the two figures. If the order is still worth booking at the live cost, press Release: the live figure the hold showed becomes the approved cost, and the next run books it as long as the supplier's quote is then within a quarter plus one dollar of that figure. If the quote has risen further by then, or the held figure cannot be found in the timeline, the order is held again with this reason and you get a new email with the new figure; Release again to approve that one. If not, cancel it and refund the customer. A route with no synced rate means the nightly logistics sync has not covered it: check the sync. |
-| `no-freight-route` | The supplier offers no delivery channel at all from the chosen warehouse to the order's country for this basket. Nothing was sent to the supplier. | Check the route at the supplier (a different warehouse may serve it). Order it by hand if it can be served, otherwise contact the customer and cancel. Release only re-runs the same check. |
+| `freight-mismatch` | Before booking, PawScout asks the supplier what it charges TODAY to deliver this exact basket (every line, every quantity) to the order's own country, and compares it with what was allowed for: the synced nightly rate for that route, per unit, times the units ordered (the rate the checkout delivery charge is built on). On a UK order, a product whose price was built on a higher delivery cost of its own (quoted at import on its own variant) counts at that figure instead, because its price already carries it; the route rate is one light representative product, so a heavier one would otherwise be held on every order. The live figure was above that by more than a quarter plus one dollar, or there was no figure for some line to compare with. Both figures are in the order's timeline (`freight-quoted`) and in the email. Nothing was sent to the supplier. | Look at the two figures. If the order is still worth booking at the live cost, press Release: the live figure the hold showed becomes the approved cost, and the next run books it as long as the supplier's quote is then within a quarter plus one dollar of that figure. If the quote has risen further by then, or the held figure cannot be found in the timeline, the order is held again with this reason and you get a new email with the new figure; Release again to approve that one. If not, press Cancel and refund (see "Cancel and refund" below). A route with no synced rate means the nightly logistics sync has not covered it: check the sync. |
+| `no-freight-route` | The supplier offers no delivery channel at all from the chosen warehouse to the order's country for this basket. Nothing was sent to the supplier. | Check the route at the supplier (a different warehouse may serve it). Order it by hand if it can be served, otherwise contact the customer and press Cancel and refund. Release only re-runs the same check. |
 | `address-changed-after-supplier-order` | The delivery address changed in Shopify after the supplier order was already created there, so the supplier order still carries the OLD address. PawScout has already saved the new address on this order and told you by email, but has not paid the supplier order and will not until you act. | Correct the address on the supplier order at the supplier (or, if the supplier cannot change it, cancel it there and handle the order by hand), then press Release. Releasing this order is your statement that the supplier order now carries the correct address; PawScout does not check that for you. |
 | `supplier-order-not-confirmed-unpaid` | The order came back to the queue (for example after Release) with a supplier order already created, and just before paying it PawScout read that order at the supplier. The supplier did not report it as unpaid (`CREATED` or `UNPAID`, its two documented states before payment), or the order could not be read at all, so it may already have been paid by hand. PawScout has not paid it. What the supplier reported is in the order's timeline and in the email. | Check the supplier order at the supplier. If it is still unpaid, pay it there, or press Release: PawScout reads it again and pays it once the supplier shows it unpaid. If it is paid, there is nothing more to pay, but a held order is not polled for tracking, so add the tracking in Shopify by hand once it ships. |
 | `shopify-cancelled` | The order was cancelled in Shopify. The order's status is `cancelled`; this reason just records why. | Nothing extra beyond what the status and any alert already tell you. |
+| `cancel-refund-stopped: CJ holds an unpaid order` | You pressed Cancel and refund, and CJ holds an order for this purchase that is not paid and not confirmed (`CREATED` or `IN_CART`). Nothing was cancelled or refunded. The timeline's `decline-stopped` line names CJ's order. | Remove that order at CJ: press Delete at CJ, cancel and refund if the order shows it, or cancel it inside CJ's dashboard. Then press Cancel and refund again. If the order should go ahead after all, press Release instead. |
+| `cancel-refund-stopped: CJ holds an order that may be paid` | You pressed Cancel and refund, and CJ holds an order for this purchase that is confirmed, paid or further on. Nothing was cancelled or refunded. | Settle it at CJ first: cancel it there, and get it refunded if it was paid. Then press Cancel and refund again. |
+| `cancel-refund-stopped: no answer within an hour` | For an hour after the press PawScout could not get an answer it needs from CJ or from Shopify (the timeline's `decline-waiting` lines say which). No cancel was sent. | Press Cancel and refund again once CJ and Shopify are answering. |
+| `cancel-refund-stopped: Shopify refused the cancel` | Shopify refused the cancel, and reading the order back did not show it cancelled. Nothing was refunded. The timeline's `decline-stopped` line carries Shopify's code. | Look at the order in the Shopify admin. If the answer was that Shopify was too busy, press Cancel and refund again. |
+| `cancel-refund-stopped: Shopify has not shown the order cancelled` | The cancel was sent, and an hour later Shopify still did not show the order cancelled, or could not be read. PawScout does not know whether it ran. | Look at the order in the Shopify admin first. If it is cancelled and refunded there, press Cancel and refund again: PawScout then records it as cancelled and sends nothing. If it is not cancelled, pressing again sends a new cancel. |
+| `refund-not-confirmed` | Shown next to `shopify-cancelled` on a `cancelled` order: PawScout's cancel went through, but an hour later Shopify did not show the order refunded in full. PawScout has stopped checking it. | Check the refund in the Shopify admin, and finish it there if it did not go out. |
 
 ## A refund without a cancellation
 
@@ -281,16 +455,23 @@ What the labels mean:
 | `tracking-found` | A tracking number arrived from the supplier. With the detail `the supplier has not dispatched it yet`, the supplier gave the number while it still showed the order as not shipped: PawScout does not write it into Shopify yet, because that would tell the customer the parcel is on its way before it has left. It looks again every 15 minutes and writes the number once the supplier shows the order as shipped. The Pay at CJ link next to an `awaiting-payment` order, and the link in the banner and in the awaiting-payment email, open the supplier's list of orders waiting for payment. |
 | `tracking-written` | That tracking number was written into Shopify successfully. |
 | `tracking-write-failed` | Writing that tracking number into Shopify failed. The detail is always the same fixed phrase, `write to Shopify failed`: the trail never copies Shopify's own error text. The actual reason is in the alert email you get after four failures in a row, and in PawScout's own logs. |
-| `cancel-received` | Shopify told PawScout this order was cancelled. |
-| `refund-received` | Shopify told PawScout this order was refunded. |
+| `cancel-received` | Shopify told PawScout this order was cancelled. For an order PawScout itself is cancelling, or has cancelled (`was declining`, `was declined`), the notice is PawScout's own cancel coming back: it is recorded and changes nothing. |
+| `refund-received` | Shopify told PawScout this order was refunded. For an order PawScout itself is cancelling, or has cancelled, this is PawScout's own refund: it is recorded and changes nothing. |
 | `owner-alert-due` | PawScout has decided to email you about this order and has recorded that intention, before actually trying to send it. |
 | `owner-alerted` | The email was sent and the provider confirmed it was accepted. |
 | `owner-alert-failed` | An attempt to send that email failed; it will be tried again on a later run (see "How an alert reaches you" below). |
 | `owner-alert-unconfigured` | PawScout tried to email you about this order, but no alert address or no email sending key is set up, so nobody could be told. |
-| `operator-action` | The owner, or someone on the team, pressed Release, Hold or Stop in PawScout only on this order in the console. The detail names the button: `release`, `hold` or `stop` (a line written before December 2026 says `cancel` for what is now Stop in PawScout only). |
-| `supplier-order-deleted` | Delete at CJ was pressed on this cancelled order, CJ accepted the delete, and reading it back showed that same order as `TRASH` or `CANCELLED` (the detail names the supplier order's id). |
-| `supplier-delete-unconfirmed` | Delete at CJ was pressed and CJ accepted the delete, but reading it back did not show the order gone. The detail names the supplier order's id and what was seen: `still CREATED` (or another status), `not found`, `answered as another order`, or `read-back failed`. Check the order in CJ's dashboard. |
-| `supplier-order-gone` | Delete at CJ was pressed, and CJ already showed this order as `TRASH` or `CANCELLED`, so nothing was sent. The detail names the supplier order's id and the status CJ showed. |
+| `operator-action` | The owner, or someone on the team, pressed Release, Hold, Stop in PawScout only or one of the two Cancel and refund buttons on this order in the console. The detail names the button: `release`, `hold`, `stop`, `cancel-refund` or `cj-delete-cancel-refund` (a line written before December 2026 says `cancel` for what is now Stop in PawScout only). |
+| `decline-started` | Cancel and refund was pressed and the order was taken: it is now "being cancelled and refunded". The detail says what it was before, for example `was held`. |
+| `decline-cj-clear` | CJ was asked and holds no live order for this purchase. The detail is `none`, or CJ's order id with `TRASH` or `CANCELLED`, or CJ's order id with `deleted` when the combined button deleted it, or with `gone` when the combined button came to delete it and CJ already showed it gone. |
+| `decline-waiting` | PawScout could not go on this time and will try again on the next 15 minute run. The detail is the reason in fixed words (for example `CJ did not answer`). It is not repeated while the reason stays the same. |
+| `decline-cancel-sent` | The cancel is going to Shopify. Written just before the one send; there is never a second one for the same press. |
+| `decline-confirmed` | Shopify, read back, shows the order cancelled and refunded in full: the order is declined. The detail gives the cancel date and the amount refunded. |
+| `decline-stopped` | The cancel and refund stopped. The detail is the reason; for a stop at CJ it adds CJ's order id and status, and for a refusal Shopify's code. `already cancelled in Shopify` means somebody had cancelled it there first. |
+| `decline-unconfirmed` | An hour after the cancel was sent, Shopify shows the order cancelled but not refunded in full. The detail gives the payment status and the amount still paid. |
+| `supplier-order-deleted` | Delete at CJ was pressed on this cancelled order, CJ accepted the delete, and reading it back showed that same order as `TRASH` or `CANCELLED` (the detail names the supplier order's id). The combined button, Delete at CJ, cancel and refund, writes the same line, on a held order. |
+| `supplier-delete-unconfirmed` | Delete at CJ was pressed and CJ accepted the delete, but reading it back did not show the order gone. The detail names the supplier order's id and what was seen: `still CREATED` (or another status), `not found`, `answered as another order`, or `read-back failed`. Check the order in CJ's dashboard. The combined button writes the same line when its delete cannot be confirmed; nothing is then cancelled or refunded. |
+| `supplier-order-gone` | Delete at CJ was pressed, and CJ already showed this order as `TRASH` or `CANCELLED`, so nothing was sent. The detail names the supplier order's id and the status CJ showed. Cancel and refund writes the same line when it asks CJ first and CJ shows the order as `TRASH` or `CANCELLED`. |
 | `money-read` | PawScout read this order's money from Shopify and CJ and worked out its profit sum, or says why it could not. Written again only when the line changes: a new sum, a new reason, or a new Shopify fraud verdict. Shown only: nothing acts on it. See "The money line on each order" below. |
 | `error` | Something failed; the detail says what. This can also record that an alert was given up on after repeated failures (see below). |
 
@@ -512,14 +693,49 @@ does not fit one of those specific cases (for example, one an operator had
 released back into the queue) but that still carries a supplier order. It
 makes no claim about whether that supplier order has been paid. Check its
 state directly at the supplier: cancel it there if it is unpaid, and treat
-it as a return if it has already been paid.
+it as a return if it has already been paid. It is not sent once the order's
+timeline shows its supplier order deleted or gone at CJ
+(`supplier-order-deleted`, `supplier-order-gone`): there is nothing left
+there to check.
 
 **"Order `<name>` was refunded `<currency>` `<amount>`"** (sometimes with
 "`(refund <id>)`" added at the end, when Shopify gave the refund its own id)
 A refund landed on an order that already has a supplier order. The order's
 status has not changed by itself. Decide, using the supplier order id and
 its current status given in the email, whether that supplier order should
-still go ahead.
+still go ahead. It is not sent for a held, queued or error order whose
+timeline shows its supplier order deleted or gone at CJ: a held or queued
+one is then held as `refunded`, like an order with no supplier order, and an
+error one stays as it is. It is not sent either for a refund PawScout itself
+made with Cancel and refund.
+
+**Cancel and refund (only after you pressed it):**
+
+**"Order `<name>` was cancelled and refunded in full"**
+The cancel and refund you pressed is done: PawScout read the order back and
+Shopify shows it cancelled and refunded in full. The email says what CJ
+answered when it was asked first, and links to the order in the Shopify
+admin. Shopify sends the customer its own cancellation email. Nothing to do.
+
+**"Order `<name>`: the cancel and refund was stopped"**
+The 15 minute run was finishing a cancel and refund you had pressed, and it
+stopped. The email carries the same sentence the console would have shown,
+and the order is `held` with the reason (or `cancelled`, when somebody had
+already cancelled it in Shopify). Nothing was cancelled or refunded by
+PawScout. See "Cancel and refund" above for what each reason asks of you.
+A stop you were shown at the press is not emailed.
+
+**"Order `<name>`: the cancel and refund could not be confirmed"**
+PawScout sent the cancel to Shopify, and an hour later Shopify still did not
+show the order cancelled, or could not be read; the email says which, and
+whether Shopify showed anything refunded. PawScout does not know whether the
+cancel ran. The order is `held`. Look at the order in the Shopify admin
+before you press Cancel and refund again.
+
+**"Order `<name>` was cancelled, but its refund could not be confirmed"**
+PawScout's cancel went through, but an hour later Shopify did not show the
+order refunded in full. PawScout has stopped checking this order. Check the
+refund in the Shopify admin, and finish it there if it did not go out.
 
 **Stopped before or during the money moving:**
 
@@ -561,7 +777,8 @@ been paid.
 The automatic check found a reason to stop this order (the reason is named
 in the email) after its supplier order already existed. The email makes no
 claim about whether that supplier order has been paid; check its state
-directly at the supplier.
+directly at the supplier. A held or error order whose timeline shows its
+supplier order deleted or gone at CJ is still stopped, without this email.
 
 **"Order `<name>`: the delivery address changed after the supplier order was
 created"**
@@ -733,9 +950,10 @@ PawScout does not make credit notes.
 - It cannot cancel an order at the supplier through the supplier's own
   systems. Every supplier-side cancellation named in an alert above needs
   you to do it, at the supplier's site.
-- It cannot cancel or refund a Shopify order. That always stays with you, in
-  the Shopify admin; PawScout only reacts to what you (or a customer's bank)
-  did there.
+- It never cancels or refunds a Shopify order by itself. Cancel and refund
+  does both, and only at your press; the 15 minute run only finishes a cancel
+  and refund you started. It does not refund part of an order: a partial
+  refund stays with you, in the Shopify admin.
 - It does not read or check the supplier account's balance.
 
 ## Part 2: the supervised proof
@@ -827,7 +1045,7 @@ one.
   the order is held as `freight-mismatch` and you get an email
   with both figures; nothing is sent to the supplier. That is the check doing
   its job: read the two figures (see "Hold reasons" above), then press
-  Release to approve the live cost and book it, or cancel and refund. A
+  Release to approve the live cost and book it, or press Cancel and refund. A
   quote that has risen past that approved figure by more than the same
   margin when the order is booked holds it again. `freight-unreadable`
   means the supplier's cost could not be read that time: the order stays

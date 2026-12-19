@@ -224,6 +224,35 @@ describe('POST /webhooks/orders-cancelled', () => {
   });
 });
 
+// Order flow part 1b, through the real routes: PawScout's own cancel comes
+// back as these two notices, and neither may write over an order it is
+// cancelling or email the owner about it.
+describe('Shopify notices for an order PawScout is cancelling', () => {
+  it('a signed orders/cancelled delivery answers 200, leaves the order declining and raises no alert', async () => {
+    const store = await seedConfig();
+    await seedOrder(store, 'D1', 'declining', { cjOrderId: 'CJ-D1' });
+    const res = await postWebhook('/webhooks/orders-cancelled', JSON.stringify({ id: 'D1' }), { topic: 'orders/cancelled' });
+    expect(res.status).toBe(200);
+    await Promise.all(waitUntilCalls);
+    expect((await store.getOrder('D1'))?.status).toBe('declining');
+    expect((await store.listOrderEvents('D1')).map((e) => e.kind)).toEqual(['cancel-received']);
+    expect(waitUntilCalls).toHaveLength(0);
+  });
+
+  it('a signed refunds/create delivery answers 200, leaves the order declining and raises no alert', async () => {
+    const store = await seedConfig();
+    await seedOrder(store, 'D2', 'declining', { cjOrderId: 'CJ-D2' });
+    const payload = JSON.stringify({ id: 888, order_id: 'D2', transactions: [{ kind: 'refund', amount: '20.00', currency: 'GBP' }] });
+    const res = await postWebhook('/webhooks/refunds-create', payload, { topic: 'refunds/create' });
+    expect(res.status).toBe(200);
+    await Promise.all(waitUntilCalls);
+    const order = await store.getOrder('D2');
+    expect([order?.status, order?.hold_reasons]).toEqual(['declining', '[]']);
+    expect((await store.listOrderEvents('D2')).map((e) => e.kind)).toEqual(['refund-received']);
+    expect(waitUntilCalls).toHaveLength(0);
+  });
+});
+
 describe('POST /webhooks/refunds-create', () => {
   it('a bad signature answers 401 and changes nothing (mirrors the orders-cancelled twin)', async () => {
     const store = await seedConfig();

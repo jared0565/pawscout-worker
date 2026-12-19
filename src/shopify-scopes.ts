@@ -36,6 +36,10 @@ const GRANTED_SCOPES = `query pawscoutGrantedScopes {
  */
 export const REDIRECT_SCOPES = ['read_online_store_navigation', 'write_online_store_navigation'] as const;
 
+/** What Cancel and refund needs (order flow part 1b): orderCancel is refused
+ *  without it. Checked at the press, before anything is marked on the order. */
+export const ORDER_CANCEL_SCOPES = ['write_orders'] as const;
+
 export type ScopeProbe =
   | { ok: true; granted: string[] }
   | { ok: false; error: string };
