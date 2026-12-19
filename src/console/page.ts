@@ -995,6 +995,8 @@ function ordersAwaitingOwnerPayment(orders){
 // whose supplier order CJ shows as gone says so, as that is why it has no
 // Delete at CJ button.
 function orderStatusLabel(o){
+  if(o.status==='declining') return 'being cancelled and refunded';
+  if(o.status==='declined') return 'declined: cancelled and refunded in full';
   if(o.status==='cancelled'&&o.cjGone) return 'cancelled · supplier order removed at CJ';
   return (o.status==='awaiting-payment'&&o.ownerPaidAt)?'paid by you, waiting for tracking':o.status;
 }
@@ -1021,7 +1023,7 @@ function orderRowActions(o){
 // exists, so the owner has seen it before the customer does; it emails the
 // customer once and takes a second click within 8s, like "I paid this".
 function orderInvoiceActions(o){
-  if(o.status==='cancelled'&&!o.invoice) return '';
+  if((o.status==='cancelled'||o.status==='declining'||o.status==='declined')&&!o.invoice) return '';
   var b=' <button class="ghost" data-inv="open" data-id="'+esc(o.id)+'">Invoice</button>';
   if(o.invoice&&!o.invoice.sentAt) b+=' <button class="ghost" data-inv="send" data-id="'+esc(o.id)+'">Send invoice</button>';
   return b;
@@ -1065,14 +1067,17 @@ async function saveInvoiceSeller(){
 // undone, so each takes a second click within 8s, like switching PawScout mode
 // on (confirm() is blocked in the admin iframe). Release, Hold and Stop in
 // PawScout only change what happens to a paid order, so they take one too
-// (order flow part 1b); "Not paid after all" stays one click.
+// (order flow part 1b), and so do the two Cancel and refund buttons, which
+// refund the customer and cannot be undone; "Not paid after all" stays one click.
 var armed='';
 var ARM_TEXT={
   'release':'Send this order back to the queue? PawScout checks it against Shopify again and, if it passes, sends it to CJ on a later run. Click Release again within 8s to confirm.',
   'hold':'Hold this order? PawScout will not send it to CJ until you press Release. Click Hold again within 8s to confirm.',
   'stop':'Stop this order in PawScout only? Nothing changes in Shopify: the order stays open and paid, and the customer is NOT refunded. PawScout will never send it to CJ. Click Stop in PawScout only again within 8s to confirm.',
   'paid':'Mark this supplier order as paid by you at the supplier? PawScout will stop asking you to pay it and will never pay it itself; it still watches the order for a cancellation and syncs its tracking. Click I paid this again within 8s to confirm.',
-  'cj-delete':'Delete the supplier order for this cancelled order at CJ? CJ removes it for good, and only while it is unpaid and CREATED or IN_CART. Click Delete at CJ again within 8s to confirm.'
+  'cj-delete':'Delete the supplier order for this cancelled order at CJ? CJ removes it for good, and only while it is unpaid and CREATED or IN_CART. Click Delete at CJ again within 8s to confirm.',
+  'cancel-refund':'Cancel this order in Shopify and refund the customer in full? PawScout asks CJ first and does nothing if CJ holds an order for it. Shopify emails the customer its own cancellation notice. This cannot be undone. Click Cancel and refund again within 8s to confirm.',
+  'cj-delete-cancel-refund':'Delete this order at CJ for good, then cancel it in Shopify and refund the customer in full? Nothing is refunded unless CJ, read back, shows its order gone. This cannot be undone. Click Delete at CJ, cancel and refund again within 8s to confirm.'
 };
 async function orderAction(id,action){
   var key=action+':'+id;
@@ -1091,6 +1096,14 @@ async function orderAction(id,action){
     // gone at CJ has recorded it, and the button has to go. The list is loaded
     // first because loading it clears the message.
     if(action==='cj-delete'){ await loadOrders(); setMsg('ordmsg',r.ok?cjDeleteDoneText(r):'Failed: '+(r.error||'unknown error'),r.ok?'ok':'no'); return; }
+    // Cancel and refund answers in the server's own words: done, still being
+    // worked on, or stopped and why. Only "declined" is shown as a success.
+    // The list is loaded first because loading it clears the message.
+    if(action==='cancel-refund'||action==='cj-delete-cancel-refund'){
+      await loadOrders();
+      setMsg('ordmsg',r.ok?r.text:'Failed: '+(r.error||'unknown error'),(r.ok&&r.state==='declined')?'ok':((r.ok&&r.state==='waiting')?'muted':'no'));
+      return;
+    }
     if(!r.ok){ setMsg('ordmsg','Failed: '+(r.error||'unknown error'),'no'); return; }
     loadOrders();
   }catch(e){ setMsg('ordmsg','Failed: '+errText(e),'no'); }

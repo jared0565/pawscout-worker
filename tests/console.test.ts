@@ -168,6 +168,17 @@ describe('consolePage', () => {
     // "Delete at CJ" already do.
     expect(scripts).not.toContain('data-act="cancel"');
     for (const a of ['release', 'hold', 'stop', 'paid', 'cj-delete']) expect(scripts).toContain("'" + a + "':'");
+    // Cancel and refund (order flow part 1b): both buttons take a second
+    // click, the answer shown is the server's own sentence, and an order that
+    // is being cancelled, or was, reads so in the list and gets no Invoice button.
+    expect(statusLabel({ id: 'D1', status: 'declining' })).toBe('being cancelled and refunded');
+    expect(statusLabel({ id: 'D2', status: 'declined' })).toBe('declined: cancelled and refunded in full');
+    for (const a of ['cancel-refund', 'cj-delete-cancel-refund']) expect(scripts).toContain("'" + a + "':'");
+    expect(scripts).toContain('PawScout asks CJ first and does nothing if CJ holds an order for it.');
+    expect(scripts).toContain("r.state==='declined'");
+    expect(scripts).toContain("o.status==='declining'");
+    expect(scripts).toContain("declining:'being cancelled and refunded'");
+    expect(scripts).toContain("declined:'declined'");
     expect(scripts).toContain('Nothing changes in Shopify: the order stays open and paid, and the customer is NOT refunded.');
     expect(statusLabel({ id: 'C4', status: 'cancelled', cj: 'CJ8', ownerPaidAt: null, cjGone: true })).toBe('cancelled · supplier order removed at CJ');
     expect(statusLabel({ id: 'C5', status: 'cancelled', cj: null, ownerPaidAt: null, cjGone: false })).toBe('cancelled');
@@ -205,6 +216,11 @@ describe('consolePage', () => {
     expect(helpView).toContain('<strong>Stop in PawScout only</strong>');
     expect(helpView).toContain('<strong>Hold</strong>');
     expect(helpView).toContain('Nothing changes in Shopify');
+    // Cancel and refund is on the row beside it, so the Help page no longer
+    // sends the owner to Shopify to refund by hand.
+    expect(helpView).toContain('<strong>Cancel and refund</strong>');
+    expect(helpView).toContain('refunds the customer in full');
+    expect(helpView).not.toContain('cancel or refund it in Shopify yourself');
     expect(orderFlowSvg).not.toMatch(/release or cancel/i);
     expect(orderFlowSvg).toContain('Stop in PawScout only');
   });

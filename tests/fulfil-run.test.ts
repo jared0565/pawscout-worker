@@ -1862,6 +1862,28 @@ describe('what still runs for a shop whose supplier credential is gone', () => {
     expect(r).toBeNull(); // the shop is still not ready, so nothing is submitted or paid
     expect(seen).toEqual(['sweep', 'pull-check', 'guard']);
   });
+
+  // Order flow part 1b: a cancel and refund the owner started is finished by
+  // this run. It is the owner's own instruction, so it runs whatever the
+  // fulfilment mode is, and above the supplier-credential guard: with no CJ
+  // credential it cannot ask CJ, so it waits (and gives up after an hour).
+  it('a cancel and refund the owner started is gone on with, even with no supplier credential', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const vault = await Vault.fromMasterKey(env.PAWSCOUT_MASTER_KEY);
+    const dek = await vault.newTenantDek();
+    await store.upsertTenant({ accessTokenEnc: await vault.seal(dek, 'shpat_test'), dekWrapped: dek, scopes: 's' });
+    await store.seedConfig(cfg('manual'));
+    await store.insertOrderIfNew({ shopifyOrderId: 'D1', orderName: '#D1', totalPrice: 15, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'held', holdReasons: [], addressJson: null, lineItemsJson: null, fulfilAfter: null });
+    expect(await store.beginDecline('D1', ['held'], new Date().toISOString())).toBe('begun');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('no network in this test'); });
+
+    const r = await runOrderPipelineForShop(env as unknown as Env, vault, SHOP);
+
+    expect(r).toBeNull();   // no supplier credential: nothing is submitted or paid
+    expect((await store.getOrder('D1'))?.status).toBe('declining');
+    expect((await store.listOrderEvents('D1')).map((e) => [e.kind, e.detail])).toEqual([['decline-started', 'was held'], ['decline-waiting', 'CJ is not connected']]);
+    expect(fetchSpy).not.toHaveBeenCalled();   // CJ is asked first, so nothing went to Shopify either
+  });
 });
 
 describe('the money step of the order run', () => {
@@ -2871,7 +2893,7 @@ describe('live freight counter-check before the supplier order', () => {
     expect(events.find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->US, 4 units: live USD 40.00 via Economy (12-20 days); allowed for USD 22.00');
     expect(alerts).toHaveLength(1);
     expect(alerts[0].subject).toBe("Order #O1: the supplier's delivery cost is above what was allowed for");
-    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 40.00 (Economy, 12-20 days) to deliver its 4 units CN->US, against USD 22.00 allowed for from the synced rate. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.');
+    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 40.00 (Economy, 12-20 days) to deliver its 4 units CN->US, against USD 22.00 allowed for from the synced rate. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or press Cancel and refund.');
   });
 
   it('a live figure inside the tolerance passes: 25% plus USD 1 above the allowed figure', async () => {
@@ -2951,7 +2973,7 @@ describe('live freight counter-check before the supplier order', () => {
     ]);
     expect(alerts).toHaveLength(1);
     expect(alerts[0].subject).toBe("Order #O1: the supplier's delivery cost rose above the figure approved at release");
-    expect(alerts[0].text).toBe('Order #O1 is held again. The supplier now quotes USD 51.01 (Economy, 12-20 days) to deliver its 4 units CN->US, above the USD 40.00 approved when the order was released. Nothing has been sent to the supplier. Release the order in the console to approve the new figure and book it, or cancel it.');
+    expect(alerts[0].text).toBe('Order #O1 is held again. The supplier now quotes USD 51.01 (Economy, 12-20 days) to deliver its 4 units CN->US, above the USD 40.00 approved when the order was released. Nothing has been sent to the supplier. Release the order in the console to approve the new figure and book it, or press Cancel and refund.');
 
     // The figure this second hold showed is what a second release approves.
     await release(store, 'O1');
@@ -2991,7 +3013,7 @@ describe('live freight counter-check before the supplier order', () => {
     expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->US, 4 units: live USD 40.00 via Economy (12-20 days); allowed for USD 22.00; no figure approved at release on record');
     expect(alerts).toHaveLength(1);
     expect(alerts[0].subject).toBe('Order #O1: the delivery cost approved at release could not be found');
-    expect(alerts[0].text).toBe("Order #O1 is held again. It was released from a delivery cost hold, but the figure that hold showed could not be found in its timeline, so PawScout cannot tell whether the supplier's quote of USD 40.00 (Economy, 12-20 days) for its 4 units CN->US is the cost that was approved. Nothing has been sent to the supplier. Release the order in the console to approve this figure and book it, or cancel it.");
+    expect(alerts[0].text).toBe("Order #O1 is held again. It was released from a delivery cost hold, but the figure that hold showed could not be found in its timeline, so PawScout cannot tell whether the supplier's quote of USD 40.00 (Economy, 12-20 days) for its 4 units CN->US is the cost that was approved. Nothing has been sent to the supplier. Release the order in the console to approve this figure and book it, or press Cancel and refund.");
   });
 
   it('no synced route to compare with: held as freight-mismatch with a detail that says so, rather than booked unchecked', async () => {
@@ -3048,7 +3070,7 @@ describe('live freight counter-check before the supplier order', () => {
     expect(r).toMatchObject({ submitted: 0, held: 1 });
     expect(spy.create).toHaveLength(0);
     expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('freight-mismatch: CN->GB, 2 units: live USD 18.00 via Sensitive (6-9 days); allowed for USD 12.92');
-    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 18.00 (Sensitive, 6-9 days) to deliver its 2 units CN->GB, against USD 12.92 allowed for from the delivery cost its price was built on. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.');
+    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 18.00 (Sensitive, 6-9 days) to deliver its 2 units CN->GB, against USD 12.92 allowed for from the delivery cost its price was built on. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or press Cancel and refund.');
   });
 
   it("carries the matched size's freight, not the product figure", async () => {
@@ -3122,7 +3144,7 @@ describe('live freight counter-check before the supplier order', () => {
     });
     expect(r).toMatchObject({ submitted: 0, held: 1 });
     expect(spy.create).toHaveLength(0);
-    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 25.00 (CJPacket Special line, 5-9 days) to deliver its 2 units CN->GB, against USD 17.77 allowed for from the delivery costs its products were priced on and the synced rate. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or cancel it.');
+    expect(alerts[0].text).toBe('Order #O1 is held. The supplier quotes USD 25.00 (CJPacket Special line, 5-9 days) to deliver its 2 units CN->GB, against USD 17.77 allowed for from the delivery costs its products were priced on and the synced rate. Nothing has been sent to the supplier. Release the order in the console to book it at the live cost, or press Cancel and refund.');
   });
 
   it('a UK order whose every line has a priced figure is checked against it even with no synced route rate', async () => {
@@ -3144,12 +3166,17 @@ describe('live freight counter-check before the supplier order', () => {
     await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }], { addressJson: JSON.stringify(US_ADDRESS) });
     const spy = { create: [] as unknown[], pay: [] as string[] };
     const cj = quoting(spy, [], async () => null);
-    const r = await processDueOrders(store, cj, liveAdmin({ order: US_LIVE }), cfg('pawscout'));
+    const alerts: { subject: string; text: string }[] = [];
+    const r = await processDueOrders(store, cj, liveAdmin({ order: US_LIVE }), cfg('pawscout'), {
+      alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+    });
     expect(r).toMatchObject({ submitted: 0, held: 1 });
     expect(spy.create).toHaveLength(0);
     const o = await store.getOrder('O1');
     expect(o?.status).toBe('held');
     expect(JSON.parse(o!.hold_reasons!)).toEqual(['no-freight-route']);
+    // With two buttons on the row, the email names the one that refunds.
+    expect(alerts.map((a) => a.text)).toEqual(['Order #O1 is held. The supplier offers no delivery channel CN->US for its 1 unit. Nothing has been sent to the supplier. Check the route at the supplier, then press Release in the console, or Cancel and refund.']);
     expect((await store.listOrderEvents('O1')).find((e) => e.kind === 'gate-held')?.detail).toBe('no-freight-route: the supplier offers no delivery channel CN->US for this basket');
   });
 

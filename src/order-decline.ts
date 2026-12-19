@@ -86,7 +86,16 @@ export async function pressDecline(
   const began = await startDecline(deps, order);
   if (began !== 'begun') return { refused: began };
   await deps.store.addOrderEvent(order.shopify_order_id, 'operator-action', action);
-  const r = await continueDecline(deps, order.shopify_order_id, { attended: true, deleteAtCj: action === 'cj-delete-cancel-refund' });
+  let r: DeclineOutcome;
+  try {
+    r = await continueDecline(deps, order.shopify_order_id, { attended: true, deleteAtCj: action === 'cj-delete-cancel-refund' });
+  } catch (e) {
+    // The order is taken ('declining'), so the 15 minute run goes on with it
+    // whatever failed here: the owner is told it has started, not shown an
+    // error for an order that is in fact being worked on.
+    console.warn(`cancel and refund for order ${order.order_name || order.shopify_order_id} did not finish at the press: ${e instanceof Error ? e.message : String(e)}`);
+    return { state: 'waiting', text: STARTED_TEXT };
+  }
   return r.state === 'busy' ? { state: 'waiting', text: STARTED_TEXT } : r;
 }
 

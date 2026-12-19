@@ -57,8 +57,12 @@ function fakeCj(answers: Array<Found | Error>, deleteError?: Error) {
 describe('supplierDeleteRefusal', () => {
   it('refuses any order that is not cancelled, and a cancelled one the owner marked paid', async () => {
     const store = new TenantStore(env.DB, SHOP);
-    for (const s of ['held', 'queued', 'submitted', 'awaiting-payment', 'fulfilled', 'error'] as const) {
-      expect(supplierDeleteRefusal(await seed(store, `S-${s}`, s, 'SD1'))).toMatch(/Only a cancelled order/);
+    for (const s of ['held', 'queued', 'submitted', 'awaiting-payment', 'fulfilled', 'error', 'declining', 'declined'] as const) {
+      const refusal = supplierDeleteRefusal(await seed(store, `S-${s}`, s, 'SD1'));
+      expect(refusal).toMatch(/Only a cancelled order/);
+      // No button is called Cancel any more, so the sentence does not send the owner to one.
+      expect(refusal).not.toMatch(/Cancel the order first/);
+      expect(refusal).toMatch(/Reload the list\.$/);
     }
     expect(supplierDeleteRefusal(await seed(store, 'P1', 'cancelled', 'SD1', '2026-10-08T00:00:00.000Z'))).toMatch(/marked this order as paid/);
     expect(supplierDeleteRefusal(await seed(store, 'C1', 'cancelled', 'SD1'))).toBeNull();

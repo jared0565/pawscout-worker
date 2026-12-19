@@ -31,7 +31,7 @@ const GONE: ReadonlySet<string> = new Set(['CANCELLED', 'TRASH']);
 /** Why this row's supplier order may not be deleted, from the row alone; null
  *  when CJ may be asked. Checked before any call to CJ. */
 export function supplierDeleteRefusal(order: OrderRow): string | null {
-  if (order.status !== 'cancelled') return "Only a cancelled order's supplier order can be deleted at CJ. Cancel the order first.";
+  if (order.status !== 'cancelled') return "Only a cancelled order's supplier order can be deleted with Delete at CJ. Reload the list.";
   if (order.owner_paid_at) return 'You marked this order as paid at the supplier, and CJ does not delete a paid order. Ask CJ to cancel and refund it.';
   return null;
 }

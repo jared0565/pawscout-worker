@@ -482,6 +482,21 @@ describe('the cancel and refund ending', () => {
     expect((await store.getOrder('P3'))!.status).toBe('declining');
   });
 
+  it('pressDecline: a failure after the order was taken answers "started", and the 15 minute run goes on with it', async () => {
+    const o = await seed('P5', 'held');
+    const sh = fakeAdmin([OPEN, DONE]);
+    const d = deps({ admin: sh.admin, cj: fakeCj({ asks: [{ held: 'unreadable' }, NONE] }).cj });
+    const list = store.listOrderEvents.bind(store);
+    let broken = true;
+    store.listOrderEvents = async (id: string) => { if (broken) throw new Error('database is locked'); return list(id); };
+    expect(await pressDecline(d, o, 'cancel-refund')).toEqual({ state: 'waiting', text: STARTED_TEXT });
+    expect((await store.getOrder('P5'))!.status).toBe('declining');
+    broken = false;
+    clock.t += 3 * 60_000;
+    expect(await resumeDeclines(d)).toEqual({ checked: 1, declined: 1, stopped: 0, waiting: 0 });
+    expect((await store.getOrder('P5'))!.status).toBe('declined');
+  });
+
   it('nothing personal reaches the trail or a hold reason', async () => {
     const a = await seed('P1', 'held');
     const da = deps({ cj: fakeCj({ asks: [live('P1', 'shipped to Jane Doe')] }).cj });
