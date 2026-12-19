@@ -2198,10 +2198,13 @@ describe('one run owns a due row', () => {
     await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
     await store.updateOrder('O1', { cj_order_id: 'CJORD-EXISTING' });
     const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: unknown[] = [];
     let reads = 0;
     const admin = adminThat(async (n) => { reads = n; if (n === 2) await takenByAPress('O1'); });
 
-    const r = await processDueOrders(store, fakeCj(spy, UNPAID_AT_SUPPLIER), admin, cfg('pawscout'));
+    const r = await processDueOrders(store, fakeCj(spy, UNPAID_AT_SUPPLIER), admin, cfg('pawscout'), {
+      alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+    });
 
     expect(reads).toBe(2); // the read just before paying did run
     expect(spy.create).toEqual([]);
@@ -2209,6 +2212,73 @@ describe('one run owns a due row', () => {
     expect(r).toMatchObject({ submitted: 0, awaiting: 0, held: 0, errored: 0 });
     expect((await store.getOrder('O1'))!.status).toBe('declining');
     expect((await store.listOrderEvents('O1')).some((e) => e.kind === 'paid')).toBe(false);
+    // The supplier order was there before this run and is on the row: whoever
+    // took the order can see it, so this run has nothing new to tell.
+    expect(alerts).toEqual([]);
+  });
+
+  // Pay mode only. The run made the supplier order in this very turn and then
+  // finds it no longer holds the order: something took it while the create
+  // call was in flight. Nothing is paid, and the owner is told about the new
+  // unpaid supplier order, because nothing else will mention it.
+  it('a run that lost its order while creating at CJ does not pay, and tells the owner about the new supplier order', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: { subject: string; text: string }[] = [];
+    const cj = fakeCj(spy, {
+      createOrder: async (input: { orderNumber: string }) => {
+        spy.create.push(input);
+        // What the owner's Hold does once a stalled run's claim has lapsed.
+        await env.DB.prepare(`UPDATE orders SET status = 'held', claimed_until = NULL WHERE shop = ?1 AND shopify_order_id = ?2`).bind(SHOP, 'O1').run();
+        return { orderId: 'CJORD-' + input.orderNumber, orderNum: input.orderNumber };
+      }
+    });
+
+    const r = await processDueOrders(store, cj, liveAdmin(), cfg('pawscout'), {
+      alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+    });
+
+    expect(spy.create).toHaveLength(1);
+    expect(spy.pay).toEqual([]);
+    expect(r).toMatchObject({ submitted: 0, awaiting: 0, held: 0, errored: 0 });
+    const o = (await store.getOrder('O1'))!;
+    expect([o.status, o.cj_order_id]).toEqual(['held', 'CJORD-O1']);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].subject).toBe('Order #O1 was taken over while its supplier order was being created');
+    expect(alerts[0].text).toContain('supplier order CJORD-O1');
+    expect(alerts[0].text).toContain('PawScout has not paid it');
+  });
+
+  // "Could not prove" is not "lost": the database refused the write that
+  // proves the claim. Nothing is created, nobody is alerted, and the order is
+  // simply taken again by the next run.
+  it('a proof the database refuses leaves the order queued and unannounced, and the next run goes on', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const renew = vi.spyOn(TenantStore.prototype, 'renewOrderClaim')
+      .mockImplementationOnce(async () => { throw new Error('database is locked'); });
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const alerts: unknown[] = [];
+
+    const r1 = await processDueOrders(store, fakeCj(spy), liveAdmin(), cfg('pawscout'), {
+      now: atTick(0),
+      alert: async (subject, text) => { alerts.push({ subject, text }); return 'sent'; }
+    });
+
+    expect(spy.create).toEqual([]);
+    expect(spy.pay).toEqual([]);
+    expect(r1).toMatchObject({ submitted: 0, awaiting: 0, held: 0, errored: 0 });
+    expect(alerts).toEqual([]);
+    const o = (await store.getOrder('O1'))!;
+    expect([o.status, o.claimed_until]).toEqual(['queued', null]);
+
+    renew.mockRestore();
+    const r2 = await processDueOrders(store, fakeCj(spy), liveAdmin(), cfg('pawscout'), { now: atTick(1) });
+    expect(r2).toMatchObject({ submitted: 1, errored: 0 });
+    expect(spy.pay).toEqual(['CJORD-O1']);
   });
 
   // The ten minutes exist to stop a second run touching the same row, so they

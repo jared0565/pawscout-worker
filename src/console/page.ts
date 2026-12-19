@@ -1079,7 +1079,9 @@ async function orderAction(id,action){
   if(ARM_TEXT[action]&&armed!==key){
     armed=key;
     setMsg('ordmsg',ARM_TEXT[action],'no');
-    setTimeout(function(){ if(armed===key){ armed=''; setMsg('ordmsg','Cancelled.','muted'); } },8000);
+    // When the eight seconds pass, say plainly that nothing happened: the old
+    // one-word message read as if the order itself had been cancelled.
+    setTimeout(function(){ if(armed===key){ armed=''; setMsg('ordmsg','Not confirmed. Nothing was changed.','muted'); } },8000);
     return;
   }
   armed='';
