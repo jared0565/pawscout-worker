@@ -42,7 +42,7 @@ export const inboxFlowSvg = `<svg class="hlp-diagram" role="img" viewBox="0 0 72
 
 /** Paid order -> checks -> queue/hold -> supplier order -> tracking. */
 export const orderFlowSvg = `<svg class="hlp-diagram" role="img" viewBox="0 0 720 190" xmlns="http://www.w3.org/2000/svg">
-  <title>What happens after a customer pays: safety checks, then a 60 minute grace queue, then the supplier order, then tracking back to your store. Orders that fail a check are held for you to release or cancel.</title>
+  <title>What happens after a customer pays: safety checks, then a 60 minute grace queue, then the supplier order, then tracking back to your store. Orders that fail a check are held for you to release or stop.</title>
   <rect x="8" y="30" width="118" height="44" rx="8" ${BOX}/>
   <text x="67" y="56" ${MAIN}>Customer pays</text>
   <line x1="126" y1="52" x2="158" y2="52" ${LINE}/><polygon points="166,52 158,48 158,56" ${ARR}/>
@@ -66,7 +66,7 @@ export const orderFlowSvg = `<svg class="hlp-diagram" role="img" viewBox="0 0 72
   <rect x="524" y="110" width="188" height="40" rx="8" fill="var(--code-bg)" stroke="var(--ok-ink)"/>
   <text x="618" y="129" ${MAIN}>Tracking back to Shopify</text>
   <text x="618" y="143" ${SUB}>customer gets the tracking email</text>
-  <text x="8" y="180" ${CAP}>PawScout submits due orders and collects tracking every 15 minutes. Held orders wait for your Release or Cancel; nothing is sent while held.</text>
+  <text x="8" y="180" ${CAP}>PawScout submits due orders and collects tracking every 15 minutes. A held order waits for your Release or Stop in PawScout only.</text>
 </svg>`;
 
 /** Landed USD cost -> GBP conversion -> multiplier -> shelf price. */

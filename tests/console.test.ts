@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { consolePage } from '../src/console/page';
 import { CJ_PAY_URL } from '../src/fulfil-run';
 import { DRAFT_TEMPLATES } from '../src/inbox/routes';
+import { helpView } from '../src/console/views/help';
+import { orderFlowSvg } from '../src/console/views/help-diagrams';
 
 describe('consolePage', () => {
   it('emits inline <script> that is syntactically valid JS', async () => {
@@ -175,6 +177,12 @@ describe('consolePage', () => {
     const deleteBranch = act.indexOf("if(action==='cj-delete'){ await loadOrders();");
     expect(deleteBranch).toBeGreaterThan(0);
     expect(deleteBranch).toBeLessThan(act.indexOf('if(!r.ok)'));
+    // One click on an armed button only shows what a second click will do.
+    // When the eight seconds pass without one, the line must not read as if
+    // something happened: "Cancelled." under a button that was called Cancel
+    // reads as "the order was cancelled", and nothing was changed.
+    expect(act).not.toContain('Cancelled.');
+    expect(act).toContain("setMsg('ordmsg','Not confirmed. Nothing was changed.','muted')");
     expect(awaitingOwner([unmarked, marked, { id: 'H1', status: 'held' }]).map((o) => o.id)).toEqual(['O1']);
     // The label describes the mark only while the row is still waiting: a
     // marked order that then ships, is cancelled or is held reads as that.
@@ -188,6 +196,17 @@ describe('consolePage', () => {
     expect(scripts).toContain('Click I paid this again within 8s to confirm.');
     // Deleting at CJ cannot be undone, so it takes the same second click.
     expect(scripts).toContain('Click Delete at CJ again within 8s to confirm.');
+  });
+
+  // The Help page describes the buttons the orders table draws. Cancel was
+  // renamed Stop in PawScout only, and a queued order gained Hold.
+  it('the Help page names the order buttons as the orders table draws them', () => {
+    expect(helpView).not.toContain('<strong>Cancel</strong>');
+    expect(helpView).toContain('<strong>Stop in PawScout only</strong>');
+    expect(helpView).toContain('<strong>Hold</strong>');
+    expect(helpView).toContain('Nothing changes in Shopify');
+    expect(orderFlowSvg).not.toMatch(/release or cancel/i);
+    expect(orderFlowSvg).toContain('Stop in PawScout only');
   });
 
   // Every remaining place the console names this status has to agree with the

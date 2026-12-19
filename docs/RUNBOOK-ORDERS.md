@@ -61,11 +61,13 @@ refuses any other whatever the page sends. Today the console shows:
 
 A press can be refused in three ways, and none of them changes anything. "That
 action is not available for this order now. Reload the list." means the order
-is no longer in a state that has that button. "PawScout is working on this
-order right now. Try again in a few minutes." means the 15 minute run has
-taken that queued order and is working on it at that moment. "This order has
-moved on. Reload the list." means it changed state between the list being
-drawn and the press.
+is not, or is no longer, in a state that has that button: the list on your
+screen is out of date. "PawScout is working on this order right now. Try again
+in a few minutes." means an order run (the 15 minute run, or Run fulfilment
+now) has taken that queued order and has not let go of it yet; a run that was
+cut off part way leaves an order like that for up to ten minutes. "This order
+has moved on. Reload the list." is rare: the order changed in the instant
+between PawScout checking it and writing the change.
 
 **Delete at CJ is the one console button that acts at the supplier.** It
 deletes the order's supplier order at CJ, for good, so it can never be paid
@@ -529,6 +531,15 @@ whose supplier order already existed, and which you may have paid by hand
 since, so the email makes no claim about payment either way. PawScout has not
 paid it. Check its state at the supplier: cancel it there if it is unpaid,
 and treat it as a return if it has been paid.
+
+**"Order `<name>` was taken over while its supplier order was being created"**
+Only when PawScout pays supplier orders itself. PawScout created a supplier
+order for the order, and while that request was in flight (it has to have
+taken more than ten minutes) something else took the order: a button pressed
+in the console, or another run. PawScout has not paid the new supplier order
+and has left the order as it now stands. The email names the supplier order.
+Look at the order in the console, and delete or cancel that supplier order at
+the supplier if the order is not going ahead.
 
 **"Order `<name>` was cancelled while its supplier order was being paid"**
 The order was cancelled in Shopify at the exact moment PawScout was paying

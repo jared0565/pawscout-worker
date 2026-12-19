@@ -1404,3 +1404,16 @@ Others it found and this plan now carries: the one-hour rules were measured agai
 Handled differently from what the reader proposed, with the reason:
 - **Making the two webhook handlers' own status writes conditional.** The guard went into the store's one unconditional write instead (Task 1), which closes the same gap without rewriting three existing race tests.
 - **Recognising PawScout's own cancel when it lands after the one-hour limit.** Not built. The order then ends as "cancelled in Shopify", which is true, and the owner has already been told to look. Listed under known limits.
+
+## What the review of pull request 1 changed (2026-12-19)
+
+A fresh reader reviewed the first branch (Tasks 1 and 2) before its pull request was opened. It found nothing critical. Each point below was checked in the code first, then fixed with a test that failed before the fix.
+
+- **The message after one click.** Release, Hold and Stop in PawScout only take a second click. When the eight seconds passed without one, the page said "Cancelled.", which under a button that used to be called Cancel read as "the order was cancelled". It now says "Not confirmed. Nothing was changed."
+- **The Help page** still named the old buttons. It now names Release, Hold and Stop in PawScout only, and says that Stop changes nothing in Shopify.
+- **One silent case in the order run** (Task 1, step 5.3), only when PawScout pays CJ orders itself. A run that created the CJ order in that very turn, and then found at the pay position that it had lost the order, left a new unpaid CJ order that no email mentioned. It still pays nothing and writes nothing to the order, but the owner is now emailed: "Order <name> was taken over while its supplier order was being created", naming the CJ order. A run that only could not prove its claim (the database refused the write) sends nothing, and the next run goes on.
+- **Two tests added:** the real route against the real store for an order whose CJ order is known gone (no Release, my call 2), and the refused proof just described.
+- **The runbook's three refusal messages** now say what the code does: "has moved on" is the rare one, and "not available" is what a stale list gives.
+
+Left as they are, and listed for the owner with the pull request: a console tab left open across the deploy answers "Bad request" with no hint to reload; a refused press does not reload the list by itself; Stop's confirming text does not mention a CJ order the row already carries; a claim whose write landed but whose answer was lost keeps an order busy for ten minutes.
+

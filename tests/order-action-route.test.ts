@@ -77,6 +77,22 @@ describe('POST /api/order-action', () => {
     expect((await post('/api/order-action', { id: 'Q2', action: 'approve' })).status).toBe(400);
   });
 
+  // The real route against the real store: an order whose CJ order is known
+  // to be deleted or gone has no Release, in the list and at the press. The
+  // second order is the control: the same state without that trail line.
+  it('a held order whose CJ order is known gone has no Release, in the list and when one is sent anyway', async () => {
+    await seed('G1', 'held');
+    await seed('G2', 'held');
+    await store.addOrderEvent('G1', 'supplier-order-gone', 'SD-G1 TRASH');
+    const listed = (await post('/api/orders', {})).json.orders as { id: string; actions: unknown }[];
+    expect(listed.find((o) => o.id === 'G1')!.actions).toEqual([{ act: 'stop', label: 'Stop in PawScout only' }]);
+    expect(listed.find((o) => o.id === 'G2')!.actions).toEqual([{ act: 'release', label: 'Release' }, { act: 'stop', label: 'Stop in PawScout only' }]);
+    const r = await post('/api/order-action', { id: 'G1', action: 'release' });
+    expect([r.status, r.json]).toEqual([409, { ok: false, error: NOT_ALLOWED_TEXT }]);
+    expect((await store.getOrder('G1'))!.status).toBe('held');
+    expect((await post('/api/order-action', { id: 'G2', action: 'release' })).json).toEqual({ ok: true, status: 'queued' });
+  });
+
   it('the orders list names each order\'s buttons with their labels', async () => {
     await seed('Q3', 'queued');
     const r = await post('/api/orders', {});
