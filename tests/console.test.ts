@@ -123,35 +123,50 @@ describe('consolePage', () => {
     const awaitingOwner = fns.ordersAwaitingOwnerPayment;
     const statusLabel = fns.orderStatusLabel;
 
-    const unmarked = { id: 'O1', status: 'awaiting-payment', cj: 'CJ1', ownerPaidAt: null };
-    const marked = { id: 'O2', status: 'awaiting-payment', cj: 'CJ2', ownerPaidAt: '2026-10-07T16:00:00.000Z' };
+    // The buttons are the ones the server names for the order (o.actions).
+    // Which state gets which button is the table's business and is pinned in
+    // tests/order-actions.test.ts; what is pinned here is the markup: one
+    // button per action, in order, with the server's own words on it.
+    const A = (...acts: [string, string][]) => acts.map(([act, label]) => ({ act, label }));
+    const RELEASE_STOP = A(['release', 'Release'], ['stop', 'Stop in PawScout only']);
+    const DELETE = A(['cj-delete', 'Delete at CJ']);
+    const unmarked = { id: 'O1', status: 'awaiting-payment', cj: 'CJ1', ownerPaidAt: null, actions: A(['paid', 'I paid this']) };
+    const marked = { id: 'O2', status: 'awaiting-payment', cj: 'CJ2', ownerPaidAt: '2026-10-07T16:00:00.000Z', actions: A(['unpaid', 'Not paid after all']) };
     // The row links to CJ's list of orders waiting for payment, and the page
     // carries the same address the awaiting-payment email does.
     expect(scripts).toContain("var CJ_PAY_URL='" + CJ_PAY_URL + "';");
     expect(scripts).toContain('pay.href=CJ_PAY_URL');
     expect(rowActions(unmarked)).toBe('<a href="' + CJ_PAY_URL + '" target="_blank" rel="noopener">Pay at CJ</a> <button class="ghost" data-act="paid" data-id="O1">I paid this</button>');
     expect(rowActions(marked)).toBe('<button class="ghost" data-act="unpaid" data-id="O2">Not paid after all</button>');
-    expect(rowActions({ id: 'O3', status: 'awaiting-payment', cj: null, ownerPaidAt: null })).toBe('');
-    expect(rowActions({ id: 'H1', status: 'held', cj: 'CJ4' })).toBe('<button class="ghost" data-act="release" data-id="H1">Release</button> <button class="ghost" data-act="cancel" data-id="H1">Cancel</button>');
-    expect(rowActions({ id: 'Q1', status: 'queued' })).toBe('<button class="ghost" data-act="cancel" data-id="Q1">Cancel</button>');
+    expect(rowActions({ id: 'O3', status: 'awaiting-payment', cj: null, ownerPaidAt: null, actions: [] })).toBe('');
+    expect(rowActions({ id: 'H1', status: 'held', cj: 'CJ4', actions: RELEASE_STOP })).toBe('<button class="ghost" data-act="release" data-id="H1">Release</button> <button class="ghost" data-act="stop" data-id="H1">Stop in PawScout only</button>');
+    expect(rowActions({ id: 'Q1', status: 'queued', actions: A(['hold', 'Hold'], ['stop', 'Stop in PawScout only']) })).toBe('<button class="ghost" data-act="hold" data-id="Q1">Hold</button> <button class="ghost" data-act="stop" data-id="Q1">Stop in PawScout only</button>');
     // An error row can be retried from the console (#1002, 2026-10-08, had to be
     // released by calling the route by hand). A retry cannot order twice: the
     // supplier refuses a repeated order number, and a failed create reads the
     // supplier back and takes over the order it holds.
-    expect(rowActions({ id: 'E1', status: 'error', cj: null })).toBe('<button class="ghost" data-act="release" data-id="E1">Release</button> <button class="ghost" data-act="cancel" data-id="E1">Cancel</button>');
-    expect(rowActions({ id: 'S1', status: 'submitted', cj: 'CJ5' })).toBe('');
+    expect(rowActions({ id: 'E1', status: 'error', cj: null, actions: RELEASE_STOP })).toBe('<button class="ghost" data-act="release" data-id="E1">Release</button> <button class="ghost" data-act="stop" data-id="E1">Stop in PawScout only</button>');
+    expect(rowActions({ id: 'S1', status: 'submitted', cj: 'CJ5', actions: [] })).toBe('');
+    // A list from before the deploy carries no actions: no button is guessed.
+    expect(rowActions({ id: 'X1', status: 'held' })).toBe('');
     // A cancelled order's supplier order can be deleted at CJ (owner
     // 2026-10-09), including one PawScout never recorded an id for (#1002);
     // the server decides whether CJ still allows it. Not once the owner has
     // marked it paid: CJ does not delete a paid order.
-    expect(rowActions({ id: 'C1', status: 'cancelled', cj: 'CJ6', ownerPaidAt: null })).toBe('<button class="ghost" data-act="cj-delete" data-id="C1">Delete at CJ</button>');
-    expect(rowActions({ id: 'C2', status: 'cancelled', cj: null, ownerPaidAt: null })).toBe('<button class="ghost" data-act="cj-delete" data-id="C2">Delete at CJ</button>');
-    expect(rowActions({ id: 'C3', status: 'cancelled', cj: 'CJ7', ownerPaidAt: '2026-10-07T16:00:00.000Z' })).toBe('');
+    expect(rowActions({ id: 'C1', status: 'cancelled', cj: 'CJ6', ownerPaidAt: null, actions: DELETE })).toBe('<button class="ghost" data-act="cj-delete" data-id="C1">Delete at CJ</button>');
+    expect(rowActions({ id: 'C2', status: 'cancelled', cj: null, ownerPaidAt: null, actions: DELETE })).toBe('<button class="ghost" data-act="cj-delete" data-id="C2">Delete at CJ</button>');
+    expect(rowActions({ id: 'C3', status: 'cancelled', cj: 'CJ7', ownerPaidAt: '2026-10-07T16:00:00.000Z', actions: [] })).toBe('');
     // Nor once CJ is known to show the supplier order as gone, deleted from
     // here or found already in TRASH by a press (#1001): there is nothing left
     // to delete, and the status says why the button is not there.
-    expect(rowActions({ id: 'C4', status: 'cancelled', cj: 'CJ8', ownerPaidAt: null, cjGone: true })).toBe('');
-    expect(rowActions({ id: 'C5', status: 'cancelled', cj: null, ownerPaidAt: null, cjGone: false })).toBe('<button class="ghost" data-act="cj-delete" data-id="C5">Delete at CJ</button>');
+    expect(rowActions({ id: 'C4', status: 'cancelled', cj: 'CJ8', ownerPaidAt: null, cjGone: true, actions: [] })).toBe('');
+    expect(rowActions({ id: 'C5', status: 'cancelled', cj: null, ownerPaidAt: null, cjGone: false, actions: DELETE })).toBe('<button class="ghost" data-act="cj-delete" data-id="C5">Delete at CJ</button>');
+    // The button once called Cancel is gone under that name, and Release, Hold
+    // and Stop in PawScout only each take a second click, as "I paid this" and
+    // "Delete at CJ" already do.
+    expect(scripts).not.toContain('data-act="cancel"');
+    for (const a of ['release', 'hold', 'stop', 'paid', 'cj-delete']) expect(scripts).toContain("'" + a + "':'");
+    expect(scripts).toContain('Nothing changes in Shopify: the order stays open and paid, and the customer is NOT refunded.');
     expect(statusLabel({ id: 'C4', status: 'cancelled', cj: 'CJ8', ownerPaidAt: null, cjGone: true })).toBe('cancelled · supplier order removed at CJ');
     expect(statusLabel({ id: 'C5', status: 'cancelled', cj: null, ownerPaidAt: null, cjGone: false })).toBe('cancelled');
     // A refused delete reloads the list as a successful one does: a press that

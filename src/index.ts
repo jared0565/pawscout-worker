@@ -48,6 +48,7 @@ import { cancelledOrderId, refundInfo, applyCancel, applyRefund, type OwnerAlert
 import { alertOwner } from './owner-alert';
 import { deliverOrderAlert, recordAlertDue } from './order-alert';
 import { deleteSupplierOrder, supplierDeleteRefusal } from './order-supplier-delete';
+import { ORDER_ACTIONS, ORDER_ACTION_LABELS, allowedOrderActions, NOT_ALLOWED_TEXT, BUSY_TEXT, MOVED_ON_TEXT } from './order-actions';
 import { onWebhookFailure } from './webhook-retry';
 import { validateGatesPayload, validatePricingPayload, validateLlmPayload, validateModelMenuPayload, validateAddonsPayload, validateCollectionMap, validatePartnerPayload, validateSelfServePayload } from './validate';
 import { sendEmail, SENDING_DOMAIN } from './email';
@@ -1709,6 +1710,9 @@ app.post('/api/orders', async (c) => {
       id: o.shopify_order_id, name: o.order_name, total: o.total_price, currency: o.currency,
       status: o.status, holds: parseHoldReasons(o.hold_reasons), cj: o.cj_order_id, tracking: o.tracking_number,
       ownerPaidAt: o.owner_paid_at ?? null, cjGone: gone.has(o.shopify_order_id),
+      // actions: the buttons this order may have now, with their words. The
+      // page draws exactly these, and /api/order-action refuses any other.
+      actions: allowedOrderActions(o, { cjGone: gone.has(o.shopify_order_id) }).map((a) => ({ act: a, label: ORDER_ACTION_LABELS[a] })),
       invoice: invoices.get(o.shopify_order_id) ?? null,
       money, moneyText: moneyRowText(money)
     };
@@ -1897,40 +1901,45 @@ app.post('/api/freight-quote', async (c) => {
     return c.json({ ok: false, error: `CJ freight: ${(e as Error).message}` }, 200);
   }
 });
-// Operator override on a held/queued order (release to auto-fulfil, hold, cancel),
-// "I paid this" and its undo, and deleting a cancelled order's supplier order at CJ.
+// The owner's buttons on an order: release, hold, stop in PawScout only,
+// "I paid this" and its undo, and deleting a cancelled order's supplier order
+// at CJ. One table (src/order-actions.ts) says which button an order may have
+// in which state, and anything else is refused here, whatever the page sends
+// (order flow part 1b, spec 7.16).
 app.post('/api/order-action', async (c) => {
   const s = await shopOf(c); if (typeof s !== 'string') return s;
   let body: { id?: string; action?: string } = {};
   try { body = await c.req.json(); } catch { return c.json({ ok: false, error: 'Invalid JSON body' }, 400); }
-  if (body.action === 'paid' || body.action === 'unpaid') {
+  // 'cancel', the old wire name of 'stop', is not in the list: a console tab
+  // left open from before the rename is answered Bad request, not obeyed.
+  const action = ORDER_ACTIONS.find((a) => a === body.action);
+  const id = body.id;
+  if (!id || !action) return c.json({ ok: false, error: 'Bad request' }, 400);
+  const store = new TenantStore(c.env.DB, s);
+  const order = await store.getOrder(id);
+  if (!order) return c.json({ ok: false, error: 'Order not found' }, 404);
+  if (action === 'paid' || action === 'unpaid') {
     // "I paid this" and its undo (aramid 87a8dc74). Each is one conditional
     // write: refused, with nothing changed, unless the row is still waiting
-    // for payment in the state the button was shown for.
-    if (!body.id) return c.json({ ok: false, error: 'Bad request' }, 400);
-    const store = new TenantStore(c.env.DB, s);
-    const order = await store.getOrder(body.id);
-    if (!order) return c.json({ ok: false, error: 'Order not found' }, 404);
-    const done = body.action === 'paid'
-      ? await store.markOrderPaidByOwner(body.id, new Date().toISOString())
-      : await store.unmarkOrderPaidByOwner(body.id);
+    // for payment in the state the button was shown for. They keep that
+    // check, and its wording, instead of the table's.
+    const done = action === 'paid'
+      ? await store.markOrderPaidByOwner(id, new Date().toISOString())
+      : await store.unmarkOrderPaidByOwner(id);
     if (!done) {
-      return c.json({ ok: false, error: body.action === 'paid'
+      return c.json({ ok: false, error: action === 'paid'
         ? 'This order is no longer waiting for payment with an unmarked supplier order. Reload the list.'
         : 'This order is not marked as paid by you. Reload the list.' }, 409);
     }
-    await store.addOrderEvent(body.id, body.action === 'paid' ? 'owner-paid' : 'owner-paid-undone', order.cj_order_id);
+    await store.addOrderEvent(id, action === 'paid' ? 'owner-paid' : 'owner-paid-undone', order.cj_order_id);
     return c.json({ ok: true, status: 'awaiting-payment' });
   }
-  if (body.action === 'cj-delete') {
+  if (action === 'cj-delete') {
     // "Delete at CJ" (owner 2026-10-09): removes a cancelled order's supplier
     // order at CJ. Cannot be undone, so the row is checked before CJ is asked,
     // and CJ's own state is checked again before the delete is sent. It
     // answers ok only once CJ, read back, shows the order TRASH or CANCELLED.
-    if (!body.id) return c.json({ ok: false, error: 'Bad request' }, 400);
-    const store = new TenantStore(c.env.DB, s);
-    const order = await store.getOrder(body.id);
-    if (!order) return c.json({ ok: false, error: 'Order not found' }, 404);
+    // It keeps its own row check, and its wording, instead of the table's.
     const refusal = supplierDeleteRefusal(order);
     if (refusal) return c.json({ ok: false, error: refusal }, 409);
     if (!(await store.getSupplierCredential('cj'))) return c.json({ ok: false, error: 'CJ not connected' }, 409);
@@ -1941,15 +1950,27 @@ app.post('/api/order-action', async (c) => {
     if (!r.ok) return c.json({ ok: false, error: r.error }, r.code);
     return c.json({ ok: true, status: 'cancelled', cjOrderId: r.cjOrderId, before: r.before, after: r.after });
   }
-  const map: Record<string, 'queued' | 'held' | 'cancelled'> = { release: 'queued', hold: 'held', cancel: 'cancelled' };
-  const status = map[body.action ?? ''];
-  if (!body.id || !status) return c.json({ ok: false, error: 'Bad request' }, 400);
-  const store = new TenantStore(c.env.DB, s);
-  if (!(await store.getOrder(body.id))) return c.json({ ok: false, error: 'Order not found' }, 404);
-  await store.updateOrder(body.id, { status });
-  await store.addOrderEvent(body.id, 'operator-action', body.action);
-  if (body.action === 'release') await store.addOrderEvent(body.id, 'released');
-  return c.json({ ok: true, status });
+  // Every other button is in the table, read from the order as it is now.
+  const cjGone = (await store.supplierGoneOrderIds()).has(id);
+  if (!allowedOrderActions(order, { cjGone }).includes(action)) return c.json({ ok: false, error: NOT_ALLOWED_TEXT }, 409);
+  // Release, hold and stop each move the order with ONE conditional write, so
+  // a press that lands while the order run holds the order, or after the order
+  // has left the state the button was drawn for, changes nothing.
+  const moves = {
+    release: { from: ['held', 'error'], to: 'queued' },
+    hold: { from: ['queued'], to: 'held' },
+    stop: { from: ['queued', 'held', 'error'], to: 'cancelled' }
+  } as const;
+  // The table names no other action in this part: the two cancel-and-refund
+  // buttons are refused until the ending behind them exists.
+  if (action !== 'release' && action !== 'hold' && action !== 'stop') return c.json({ ok: false, error: NOT_ALLOWED_TEXT }, 409);
+  const move = moves[action];
+  const moved = await store.moveOrder(id, move.from, move.to, new Date().toISOString());
+  if (moved === 'busy') return c.json({ ok: false, error: BUSY_TEXT }, 409);
+  if (moved === 'gone') return c.json({ ok: false, error: MOVED_ON_TEXT }, 409);
+  await store.addOrderEvent(id, 'operator-action', action);
+  if (action === 'release') await store.addOrderEvent(id, 'released');
+  return c.json({ ok: true, status: move.to });
 });
 app.post('/api/collections', async (c) => {
   const s = await shopOf(c); if (typeof s !== 'string') return s;
