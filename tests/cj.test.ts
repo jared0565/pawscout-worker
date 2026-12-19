@@ -20,7 +20,7 @@ describe('validateCjKey', () => {
   });
 });
 
-import { CjClient, looksLikeCjSku, diagOrderId, cjKeyAccountId } from '../src/cj';
+import { CjClient, CjApiError, looksLikeCjSku, diagOrderId, cjKeyAccountId } from '../src/cj';
 
 function clientWith(responder: (url: string) => unknown): { client: CjClient; urls: string[] } {
   const urls: string[] = [];
@@ -372,6 +372,49 @@ describe('CjClient.findOrderByNumber', () => {
   it('answers the payment date when CJ shows one, and no numeric id when the answer has none', async () => {
     const cj = new CjClient(async () => 'tok', detailFetch({ orderNum: '7', cjOrderCode: 'SD7', orderStatus: 'UNSHIPPED', paymentDate: '2026-10-09 10:00:00' }));
     expect(await cj.findOrderByNumber('7')).toEqual({ cjOrderId: 'SD7', numericId: null, orderNum: '7', status: 'UNSHIPPED', paymentDate: '2026-10-09 10:00:00' });
+  });
+
+  // Order flow part 1b: a cancel and refund must know that CJ holds NO order,
+  // and null above does not say that (it is also the answer for an empty
+  // reply and for an order with no id PawScout can read). askOrderByNumber
+  // tells the three apart. NOT_FOUND is the answer CJ gave live on 2026-12-18
+  // for an order number it never held: HTTP 400 with this body.
+  const NOT_FOUND = JSON.stringify({ code: 1600300, result: false, message: 'order not found', data: null, success: false });
+  const client = (status: number, body: string) =>
+    new CjClient(async () => 'tok', (async () => new Response(body, { status })) as unknown as typeof fetch, async () => {});
+
+  it('only CJ\'s own "order not found" is an answer of none', async () => {
+    expect(await client(400, NOT_FOUND).askOrderByNumber('9999999999991')).toEqual({ held: 'none' });
+    expect(await client(200, NOT_FOUND).askOrderByNumber('9999999999991')).toEqual({ held: 'none' });
+  });
+
+  it('an empty answer, or an order with no id PawScout can read, is unreadable and never none', async () => {
+    expect(await new CjClient(async () => 'tok', detailFetch(null)).askOrderByNumber('1')).toEqual({ held: 'unreadable' });
+    expect(await new CjClient(async () => 'tok', detailFetch({ orderNum: '1', orderStatus: 'CREATED' })).askOrderByNumber('1')).toEqual({ held: 'unreadable' });
+    expect(await new CjClient(async () => 'tok', detailFetch({ orderNum: '1', cjOrderId: 'CJ1', orderStatus: 'UNPAID' })).askOrderByNumber('1')).toEqual({ held: 'unreadable' });
+  });
+
+  it('answers the order CJ holds, as findOrderByNumber reads it', async () => {
+    const cj = new CjClient(async () => 'tok', detailFetch({ orderId: '26', orderNum: '85', cjOrderCode: 'SD26', orderStatus: 'CREATED' }));
+    expect(await cj.askOrderByNumber('85')).toEqual({ held: 'order', order: { cjOrderId: 'SD26', numericId: '26', orderNum: '85', status: 'CREATED', paymentDate: null } });
+  });
+
+  it('still throws on every other refusal', async () => {
+    await expect(client(400, JSON.stringify({ code: 1600100, result: false, message: 'Param error' })).askOrderByNumber('1')).rejects.toThrow(/Param error/);
+    await expect(client(400, JSON.stringify({ code: 1600300, result: false, message: 'Illegal request' })).askOrderByNumber('1')).rejects.toThrow(/Illegal request/);
+    await expect(client(500, 'oops').askOrderByNumber('1')).rejects.toThrow('CJ HTTP 500 - oops');
+  });
+
+  it('a refusal keeps its message and carries its status and code, even when the body is long', async () => {
+    const e = await client(400, NOT_FOUND).getOrderDetailRaw('1').catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(CjApiError);
+    expect([(e as CjApiError).message, (e as CjApiError).status, (e as CjApiError).code]).toEqual([`CJ HTTP 400 - ${NOT_FOUND}`, 400, 1600300]);
+    const long = JSON.stringify({ code: 1600300, result: false, message: 'order not found', pad: 'x'.repeat(400) });
+    expect(await client(400, long).askOrderByNumber('1')).toEqual({ held: 'none' });
+  });
+
+  it('findOrderByNumber is unchanged: it still throws on "order not found"', async () => {
+    await expect(client(400, NOT_FOUND).findOrderByNumber('1')).rejects.toThrow(/order not found/);
   });
 });
 

@@ -36,11 +36,39 @@ export function cjFetchFromEnv(env: { CJ_RELAY_URL?: string; CJ_RELAY_TOKEN?: st
 // Workers' fetch sends no User-Agent; some gateways throttle UA-less requests.
 const CJ_HEADERS = { 'User-Agent': 'PawScout/1.0 (+https://pawscout.activepaw.co.uk)', Accept: 'application/json' };
 
-/** CJ error responses carry the real reason in the body - keep it. */
-async function httpError(resp: Response): Promise<Error> {
+/** CJ's own code for "there is no order under that number". Read live on
+ *  2026-12-18 for an order number CJ never held: HTTP 400 with this code and
+ *  the message "order not found". One read is the whole evidence. */
+export const CJ_ORDER_NOT_FOUND = 1600300;
+
+/** A refusal from CJ that keeps what CJ said about it: the HTTP status, and
+ *  CJ's numeric code when the answer carried one. The message is exactly what
+ *  a plain Error carried before, and so is the name, so nothing that reads or
+ *  logs a CJ failure sees a difference. */
+export class CjApiError extends Error {
+  constructor(message: string, readonly status: number, readonly code: number | null) {
+    super(message);
+  }
+}
+
+/** True only for CJ's explicit "order not found": its code AND its words. One
+ *  without the other is some other refusal, and is not an answer of "none". */
+export function isCjOrderNotFound(e: unknown): boolean {
+  return e instanceof CjApiError && e.code === CJ_ORDER_NOT_FOUND && /order not found/i.test(e.message);
+}
+
+/** CJ error responses carry the real reason in the body - keep it. The code
+ *  is read from the whole body, before the body is cut for the message. */
+async function httpError(resp: Response): Promise<CjApiError> {
   let body = '';
-  try { body = (await resp.text()).slice(0, 300); } catch { /* body unavailable */ }
-  return new Error(`CJ HTTP ${resp.status}${body ? ` - ${body}` : ''}`);
+  try { body = await resp.text(); } catch { /* body unavailable */ }
+  let code: number | null = null;
+  try {
+    const c = (JSON.parse(body) as { code?: unknown } | null)?.code;
+    if (typeof c === 'number' && Number.isFinite(c)) code = c;
+  } catch { /* not JSON: no code */ }
+  const shown = body.slice(0, 300);
+  return new CjApiError(`CJ HTTP ${resp.status}${shown ? ` - ${shown}` : ''}`, resp.status, code);
 }
 
 // CJ allows roughly one auth refresh per 300s and tokens live ~15 days -
@@ -277,6 +305,29 @@ function cjUtcTime(v: unknown): string | null {
   return Number.isFinite(t) ? new Date(t).toISOString() : null;
 }
 
+/** An order CJ holds, as its order detail names it. `cjOrderId` is the SD id
+ *  (`cjOrderCode`), or the numeric id when the answer has no SD id. */
+export type CjHeldOrder = { cjOrderId: string; numericId: string | null; orderNum: string; status: string; paymentDate: string | null };
+/** The answer to "does CJ hold an order under this number" (askOrderByNumber). */
+export type CjOrderAnswer = { held: 'none' } | { held: 'order'; order: CjHeldOrder } | { held: 'unreadable' };
+
+/** Reads an order detail answer. Null when it is empty, is not an object, or
+ *  carries neither `cjOrderCode` nor `orderId`: none of those says that CJ
+ *  holds no order. */
+function heldOrderFrom(answer: unknown): CjHeldOrder | null {
+  if (!answer || typeof answer !== 'object') return null;
+  const d = answer as Record<string, unknown>;
+  const cjOrderId = String(d.cjOrderCode ?? d.orderId ?? '');
+  if (!cjOrderId) return null;
+  return {
+    cjOrderId,
+    numericId: d.orderId == null || d.orderId === '' ? null : String(d.orderId),
+    orderNum: String(d.orderNum ?? ''),
+    status: String(d.orderStatus ?? d.status ?? ''),
+    paymentDate: d.paymentDate == null || d.paymentDate === '' ? null : String(d.paymentDate)
+  };
+}
+
 export class CjClient {
   constructor(
     private readonly token: () => Promise<string>,
@@ -311,7 +362,11 @@ export class CjClient {
       if (!(data.result ?? data.success)) {
         // Keep CJ's numeric code - messages like "Interface not found" are
         // useless without it when debugging endpoint deprecations.
-        throw new Error(`${data.message || 'CJ request failed'}${data.code != null ? ` (CJ code ${data.code}, ${path})` : ''}`);
+        throw new CjApiError(
+          `${data.message || 'CJ request failed'}${data.code != null ? ` (CJ code ${data.code}, ${path})` : ''}`,
+          resp.status,
+          typeof data.code === 'number' && Number.isFinite(data.code) ? data.code : null
+        );
       }
       return data.data;
     }
@@ -679,18 +734,32 @@ export class CjClient {
    * answered. `numericId` is CJ's numeric `orderId`, the form Order Delete's
    * example takes; `paymentDate` is null until CJ records a payment.
    */
-  async findOrderByNumber(orderNumber: string): Promise<{ cjOrderId: string; numericId: string | null; orderNum: string; status: string; paymentDate: string | null } | null> {
-    const d = (await this.get('/shopping/order/getOrderDetail', { orderId: orderNumber })) as Record<string, unknown> | null;
-    if (!d) return null;
-    const cjOrderId = String(d.cjOrderCode ?? d.orderId ?? '');
-    if (!cjOrderId) return null;
-    return {
-      cjOrderId,
-      numericId: d.orderId == null || d.orderId === '' ? null : String(d.orderId),
-      orderNum: String(d.orderNum ?? ''),
-      status: String(d.orderStatus ?? d.status ?? ''),
-      paymentDate: d.paymentDate == null || d.paymentDate === '' ? null : String(d.paymentDate)
-    };
+  async findOrderByNumber(orderNumber: string): Promise<CjHeldOrder | null> {
+    return heldOrderFrom(await this.get('/shopping/order/getOrderDetail', { orderId: orderNumber }));
+  }
+
+  /**
+   * Does CJ hold an order under this number? Three answers, because a cancel
+   * and refund must never take "PawScout could not tell" for "no":
+   * - `none` ONLY when CJ itself says so (isCjOrderNotFound);
+   * - `order` when the answer carries an id PawScout can read, mapped exactly
+   *   as findOrderByNumber maps it;
+   * - `unreadable` when CJ answered but the answer is empty, is not an object,
+   *   or carries no id: that can be a live order.
+   * Every other failure throws, as findOrderByNumber does. Reads the same
+   * order detail, which answers by the order number PawScout gave CJ and by a
+   * CJ order id alike.
+   */
+  async askOrderByNumber(orderNumber: string): Promise<CjOrderAnswer> {
+    let d: unknown;
+    try {
+      d = await this.get('/shopping/order/getOrderDetail', { orderId: orderNumber });
+    } catch (e) {
+      if (isCjOrderNotFound(e)) return { held: 'none' };
+      throw e;
+    }
+    const order = heldOrderFrom(d);
+    return order ? { held: 'order', order } : { held: 'unreadable' };
   }
 
   /**
