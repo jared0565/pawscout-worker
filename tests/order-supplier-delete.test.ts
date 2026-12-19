@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { env, applyD1Migrations } from 'cloudflare:test';
 import { SignJWT } from 'jose';
 import { TenantStore, type OrderRow } from '../src/tenant-store';
-import { deleteSupplierOrder, supplierDeleteRefusal, type SupplierOrderDeleter } from '../src/order-supplier-delete';
+import { deleteSupplierOrder, deleteAtSupplier, supplierDeleteRefusal, type SupplierOrderDeleter } from '../src/order-supplier-delete';
 import { app } from '../src/index';
 import type { Env } from '../src/types';
 
@@ -161,7 +161,7 @@ describe('deleteSupplierOrder', () => {
       const store = new TenantStore(env.DB, SHOP);
       const o = await seed(store, 'X1', 'cancelled', 'SD-X1');
       const { cj, deletes } = fakeCj([held('X1', answered)]);
-      expect(await deleteSupplierOrder(store, cj, o)).toEqual({ ok: false, code: 409, error: `CJ already shows this order as ${status}, so there is nothing to delete.` });
+      expect(await deleteSupplierOrder(store, cj, o)).toEqual({ ok: false, code: 409, error: `CJ already shows this order as ${status}, so there is nothing to delete.`, gone: true });
       expect(deletes).toEqual([]);
       expect((await store.listOrderEvents('X1')).map((e) => [e.kind, e.detail])).toEqual([['supplier-order-gone', `SD-X1 ${status}`]]);
     });
@@ -175,6 +175,22 @@ describe('deleteSupplierOrder', () => {
     expect(r).toEqual({ ok: false, code: 502, error: 'CJ refused the delete: Param error (CJ code 1600100, /shopping/order/deleteOrder). Nothing changed in PawScout.' });
     expect(deletes).toEqual(['N-X2']);
     expect(await store.listOrderEvents('X2')).toEqual([]);
+  });
+});
+
+// Order flow part 1b: the combined button deletes an unpaid CJ order for an
+// order that is NOT cancelled yet (it is being cancelled and refunded), so the
+// delete itself is usable without the row check, and says when CJ already
+// shows the order gone.
+describe('deleteAtSupplier', () => {
+  it('deleteAtSupplier removes an unpaid CJ order for an order that is not cancelled, and says when CJ already shows it gone', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    const o = await seed(store, 'K1', 'held', 'SD-K1');
+    const { cj, deletes } = fakeCj([held('K1', 'CREATED'), held('K1', 'TRASH')]);
+    expect(await deleteAtSupplier(store, cj, o)).toEqual({ ok: true, cjOrderId: 'SD-K1', before: 'CREATED', after: 'TRASH' });
+    expect(deletes).toEqual(['N-K1']);
+    const again = await deleteAtSupplier(store, fakeCj([held('K1', 'TRASH')]).cj, o);
+    expect(again).toMatchObject({ ok: false, code: 409, gone: true });
   });
 });
 
