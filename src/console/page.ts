@@ -1002,21 +1002,19 @@ function orderStatusLabel(o){
 // The same address as CJ_PAY_URL in src/fulfil-run.ts.
 var CJ_PAY_URL='https://cjdropshipping.com/mine/dropshipping/orderList?orderType=3&childType=1';
 function orderRowActions(o){
-  // An error row is retried the same way a held one is released: a retry
-  // cannot order twice, because the supplier refuses a repeated order number
-  // and a failed create takes over the order the supplier already holds.
-  if(o.status==='held'||o.status==='error') return '<button class="ghost" data-act="release" data-id="'+esc(o.id)+'">Release</button> <button class="ghost" data-act="cancel" data-id="'+esc(o.id)+'">Cancel</button>';
-  if(o.status==='queued') return '<button class="ghost" data-act="cancel" data-id="'+esc(o.id)+'">Cancel</button>';
-  if(o.status==='awaiting-payment'&&o.cj){
-    if(o.ownerPaidAt) return '<button class="ghost" data-act="unpaid" data-id="'+esc(o.id)+'">Not paid after all</button>';
-    return '<a href="'+esc(CJ_PAY_URL)+'" target="_blank" rel="noopener">Pay at CJ</a> <button class="ghost" data-act="paid" data-id="'+esc(o.id)+'">I paid this</button>';
+  // The server names the buttons this order may have now (o.actions, from the
+  // one table in src/order-actions.ts) and refuses any other, so the page
+  // draws exactly those and decides nothing itself. A list that carries no
+  // actions (an answer from before this version) draws no button.
+  var acts=o.actions||[], out=[];
+  for(var i=0;i<acts.length;i++){
+    var a=acts[i];
+    // The link to CJ's list of orders waiting for payment sits beside the
+    // button that says the order was paid there.
+    var pay=a.act==='paid'?'<a href="'+esc(CJ_PAY_URL)+'" target="_blank" rel="noopener">Pay at CJ</a> ':'';
+    out.push(pay+'<button class="ghost" data-act="'+esc(a.act)+'" data-id="'+esc(o.id)+'">'+esc(a.label)+'</button>');
   }
-  // A cancelled order can still have a supplier order at CJ, recorded or not
-  // (#1002 was never recorded); the server asks CJ whether it can be deleted.
-  // Not once the owner marked it paid: CJ does not delete a paid order. Not
-  // once CJ is known to show it gone (cjGone): nothing is left to delete.
-  if(o.status==='cancelled'&&!o.ownerPaidAt&&!o.cjGone) return '<button class="ghost" data-act="cj-delete" data-id="'+esc(o.id)+'">Delete at CJ</button>';
-  return '';
+  return out.join(' ');
 }
 // Sales invoice (owner 2026-12-01). "Invoice" downloads the PDF, making the
 // invoice the first time. "Send invoice" is offered only once an invoice
@@ -1065,9 +1063,14 @@ async function saveInvoiceSeller(){
 }
 // "I paid this" is a statement about money and "Delete at CJ" cannot be
 // undone, so each takes a second click within 8s, like switching PawScout mode
-// on (confirm() is blocked in the admin iframe).
+// on (confirm() is blocked in the admin iframe). Release, Hold and Stop in
+// PawScout only change what happens to a paid order, so they take one too
+// (order flow part 1b); "Not paid after all" stays one click.
 var armed='';
 var ARM_TEXT={
+  'release':'Send this order back to the queue? PawScout checks it against Shopify again and, if it passes, sends it to CJ on a later run. Click Release again within 8s to confirm.',
+  'hold':'Hold this order? PawScout will not send it to CJ until you press Release. Click Hold again within 8s to confirm.',
+  'stop':'Stop this order in PawScout only? Nothing changes in Shopify: the order stays open and paid, and the customer is NOT refunded. PawScout will never send it to CJ. Click Stop in PawScout only again within 8s to confirm.',
   'paid':'Mark this supplier order as paid by you at the supplier? PawScout will stop asking you to pay it and will never pay it itself; it still watches the order for a cancellation and syncs its tracking. Click I paid this again within 8s to confirm.',
   'cj-delete':'Delete the supplier order for this cancelled order at CJ? CJ removes it for good, and only while it is unpaid and CREATED or IN_CART. Click Delete at CJ again within 8s to confirm.'
 };
@@ -1076,7 +1079,9 @@ async function orderAction(id,action){
   if(ARM_TEXT[action]&&armed!==key){
     armed=key;
     setMsg('ordmsg',ARM_TEXT[action],'no');
-    setTimeout(function(){ if(armed===key){ armed=''; setMsg('ordmsg','Cancelled.','muted'); } },8000);
+    // When the eight seconds pass, say plainly that nothing happened: the old
+    // one-word message read as if the order itself had been cancelled.
+    setTimeout(function(){ if(armed===key){ armed=''; setMsg('ordmsg','Not confirmed. Nothing was changed.','muted'); } },8000);
     return;
   }
   armed='';

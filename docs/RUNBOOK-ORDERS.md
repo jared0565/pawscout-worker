@@ -26,26 +26,48 @@ refunded, PawScout stops rather than guessing.
 | Status | What it means | What to do |
 |---|---|---|
 | `received` | Defined in PawScout's own records as a possible status, but no part of PawScout today ever leaves an order sitting in it: the moment an order is recorded, it is written straight into either `queued` or `held`. You should not expect to see this status in the console. | Nothing; there is nothing in this status today. |
-| `queued` | The order passed its checks and is waiting out its one hour grace window. It will be sent to the supplier automatically once that hour passes, unless fulfilment is off or something changes first. | Nothing, unless you want to stop it yourself: press Cancel next to the order in the console. |
-| `held` | Something needs the owner (or the team) to decide before this order goes any further. **A held order may already have a supplier order**, and often does: every stop found by the 15 minute re-check below happens to an order that already has one, as does an address change caught after it was created. The console shows the supplier order's id next to any order that has one. PawScout has not paid it. | Read the reason(s) shown next to the order (see "Hold reasons" below), then press Release to send it back into the queue, or Cancel it. **Before you press Cancel, look for a supplier order id next to the order**: Cancel only changes PawScout's own record, so a supplier order left behind by it is one nobody is watching any more. Cancel it at the supplier yourself, or handle the order by hand. A released order does not wait out another hour: the next 15 minute run picks it up, or the one after that when a run took the order less than ten minutes before (see "Run fulfilment now appearing to do nothing" below). |
+| `queued` | The order passed its checks and is waiting out its one hour grace window. It will be sent to the supplier automatically once that hour passes, unless fulfilment is off or something changes first. | Nothing, unless you want to stop it yourself: press **Hold** next to the order in the console (it then waits until you press Release), or **Stop in PawScout only**. |
+| `held` | Something needs the owner (or the team) to decide before this order goes any further. **A held order may already have a supplier order**, and often does: every stop found by the 15 minute re-check below happens to an order that already has one, as does an address change caught after it was created. The console shows the supplier order's id next to any order that has one. PawScout has not paid it. | Read the reason(s) shown next to the order (see "Hold reasons" below), then press Release to send it back into the queue, or press Stop in PawScout only. **Before you press Stop in PawScout only, look for a supplier order id next to the order**: that button only changes PawScout's own record, so a supplier order left behind by it is one nobody is watching any more. Cancel it at the supplier yourself, or handle the order by hand. A released order does not wait out another hour: the next 15 minute run picks it up, or the one after that when a run took the order less than ten minutes before (see "Run fulfilment now appearing to do nothing" below). |
 | `awaiting-payment` | PawScout has created the supplier order and has not paid it. Either PawScout is set to create orders only and leave the paying to you (see "Create-only", below), or an automatic payment attempt failed for a money reason, or a create call failed and the supplier turned out to hold the order anyway (the timeline says `supplier-order-found`; PawScout never pays one of those itself, and the email about it asks you to check its state first, since it may already have been paid by hand). | Check the supplier order shown next to the order (labelled "CJ" in the console) at the supplier's own site, and pay it there if it is still unpaid. **PawScout cannot see a payment you make at the supplier, so tell it:** press **I paid this** next to the order, then press it again within 8 seconds to confirm. From then on the console shows the order as "paid by you, waiting for tracking", it leaves the banner and the overview's count of orders PawScout has not paid, and PawScout never pays that supplier order itself. The order keeps its `awaiting-payment` status on purpose, so the 15 minute re-check below still watches it for a cancellation, and its tracking number still syncs back when the supplier ships. Pressed it by mistake? **Not paid after all** next to the order puts it back in the list. Until you press I paid this, the order stays in the banner even if you have paid it, so check a supplier order's own state at the supplier before paying anything in this list. An order only ever reaches `submitted` when PawScout itself paid it. |
 | `submitted` | The supplier order was created and PawScout itself has paid it. An order you paid by hand never shows this status (see `awaiting-payment` above). | Nothing normally. See the note below: once an order reaches this status, PawScout stops re-reading it against Shopify; a cancellation or refund that does reach it by webhook is still alerted. |
 | `fulfilled` | A tracking number has been written back into Shopify, and Shopify has sent the customer its own shipping notification. | Nothing. |
 | `cancelled` | This order will not be sent to the supplier. If a supplier order already existed when the cancellation happened, check whether you received one of the alerts below telling you what to do about it. | Depends on the alert, if any; see "Alerts" below. A supplier order that is still unpaid can be removed with **Delete at CJ** next to the order (see below). |
-| `error` | Something went wrong while trying to process this order, for example the supplier had no stock for one of the items, or a step failed unexpectedly. Nothing retries it by itself. You are emailed about it (see "Order `<name>` could not be sent to the supplier" below), except for a stockout, which has its own email. | Read the reason shown next to the order to understand what happened. **If the order's timeline says `failed at create` or `failed at record`, an order for it may already exist at the supplier** (the request can reach the supplier while its answer is lost on the way back). Look for **the order number PawScout gives the supplier** and check whatever you find there before you retry the order. That number is the long Shopify order id: the digits at the end of the order's page address in the Shopify admin. It is not the short order name the shop shows next to the order (`#1002`), which the supplier never sees. It is the number the email about this order prints, and the number meant everywhere below by "the order number at the supplier". To retry it, press **Release** next to the order (or **Cancel** to stop it). A retry cannot order it twice: the supplier refuses a second order under the same number (seen 2026-10-08), and when a create call fails PawScout reads the supplier back by that number and takes over a live order it finds there. The timeline then says `supplier-order-found` and the order goes to `awaiting-payment`; PawScout never pays an order it took over this way, because it did not see it being made. |
+| `error` | Something went wrong while trying to process this order, for example the supplier had no stock for one of the items, or a step failed unexpectedly. Nothing retries it by itself. You are emailed about it (see "Order `<name>` could not be sent to the supplier" below), except for a stockout, which has its own email. | Read the reason shown next to the order to understand what happened. **If the order's timeline says `failed at create` or `failed at record`, an order for it may already exist at the supplier** (the request can reach the supplier while its answer is lost on the way back). Look for **the order number PawScout gives the supplier** and check whatever you find there before you retry the order. That number is the long Shopify order id: the digits at the end of the order's page address in the Shopify admin. It is not the short order name the shop shows next to the order (`#1002`), which the supplier never sees. It is the number the email about this order prints, and the number meant everywhere below by "the order number at the supplier". To retry it, press **Release** next to the order (or **Stop in PawScout only** to stop it). A retry cannot order it twice: the supplier refuses a second order under the same number (seen 2026-10-08), and when a create call fails PawScout reads the supplier back by that number and takes over a live order it finds there. The timeline then says `supplier-order-found` and the order goes to `awaiting-payment`; PawScout never pays an order it took over this way, because it did not see it being made. |
 
-Pressing Release or Cancel in the console only changes PawScout's own record
-of the order. Cancel does not cancel or refund the order in Shopify, and
-Release does not un-cancel one. To actually cancel or refund an order, do it
-in the Shopify admin, as you always have; PawScout will then react to that
-through the gate and the webhooks described below. I paid this, and its undo,
-also only change PawScout's own record: they pay nothing and tell the supplier
-nothing. Today the console shows Release and Cancel buttons next to a `held`
-or `error` order, a Cancel button next to a `queued` one, and I paid this (or
-Not paid after all, once pressed) next to an `awaiting-payment` order that has
-a supplier order, and Delete at CJ next to a `cancelled` order you have not
-marked as paid and whose supplier order CJ is not already known to show as
-gone.
+Pressing Release, Hold or Stop in PawScout only in the console only changes
+PawScout's own record of the order. Stop in PawScout only (the button that was
+called Cancel until December 2026) does not cancel or refund the order in
+Shopify: the order stays open and paid there, and the customer is not
+refunded. Release does not un-cancel one. To actually cancel or refund an
+order, do it in the Shopify admin, as you always have; PawScout will then
+react to that through the gate and the webhooks described below. I paid this,
+and its undo, also only change PawScout's own record: they pay nothing and
+tell the supplier nothing.
+
+Release, Hold and Stop in PawScout only each take a second click within 8
+seconds, as I paid this and Delete at CJ do; the first click only shows what
+the button will do. The server decides which button an order may have, and
+refuses any other whatever the page sends. Today the console shows:
+
+- Hold and Stop in PawScout only next to a `queued` order;
+- Release and Stop in PawScout only next to a `held` or `error` order. There
+  is no Release once the order's supplier order is known to be deleted or gone
+  at CJ: the order still carries that supplier order's id, so releasing it
+  would ask you to pay an order that no longer exists;
+- I paid this (or Not paid after all, once pressed) next to an
+  `awaiting-payment` order that has a supplier order;
+- Delete at CJ next to a `cancelled` order you have not marked as paid and
+  whose supplier order CJ is not already known to show as gone.
+
+A press can be refused in three ways, and none of them changes anything. "That
+action is not available for this order now. Reload the list." means the order
+is not, or is no longer, in a state that has that button: the list on your
+screen is out of date. "PawScout is working on this order right now. Try again
+in a few minutes." means an order run (the 15 minute run, or Run fulfilment
+now) has taken that queued order and has not let go of it yet; a run that was
+cut off part way leaves an order like that for up to ten minutes. "This order
+has moved on. Reload the list." is rare: the order changed in the instant
+between PawScout checking it and writing the change.
 
 **Delete at CJ is the one console button that acts at the supplier.** It
 deletes the order's supplier order at CJ, for good, so it can never be paid
@@ -111,7 +133,7 @@ order failed, so a `held` order can show the supplier's own message too.
 |---|---|---|
 | `unmapped-items` | One or more products in the order are not linked to a supplier product. | Link the product to a supplier product, or handle the order by hand, then Release. |
 | `incomplete-address` | The shipping address is missing something PawScout needs to ship it (name, first address line, city, postcode, or country). | Complete the address on the order in Shopify, then Release. PawScout reads the address from Shopify again when it checks the order, so a completed address will be picked up. |
-| `high-risk` | Shopify's own fraud check flagged this order. | Look at the order in the Shopify admin and decide whether to proceed, then Release or Cancel. |
+| `high-risk` | Shopify's own fraud check flagged this order. | Look at the order in the Shopify admin and decide whether to proceed, then Release or Stop in PawScout only. |
 | `medium-risk-value` | Shopify's fraud check flagged this order as worth a second look, and its total is over GBP 40. | Same as `high-risk`, but only for orders large enough that a second look is worth it; smaller orders with the same flag are not held. |
 | `over-threshold` | The order's total is over GBP 100. | Review it before releasing. This is a size check, not necessarily a problem. |
 | `not-paid` | Shopify does not show this order as paid. | Check the order's payment status in Shopify before releasing. |
@@ -163,7 +185,8 @@ hands entirely back to you. Do it by hand:
    admin yourself. That is what tells the customer.
 
 If you do NOT want the order to go ahead, cancel the supplier order at the
-supplier, and press Cancel in the console so the order stops being watched.
+supplier, and press Stop in PawScout only in the console so the order stops
+being watched.
 
 ## How PawScout catches a cancellation once a supplier order exists
 
@@ -264,7 +287,7 @@ What the labels mean:
 | `owner-alerted` | The email was sent and the provider confirmed it was accepted. |
 | `owner-alert-failed` | An attempt to send that email failed; it will be tried again on a later run (see "How an alert reaches you" below). |
 | `owner-alert-unconfigured` | PawScout tried to email you about this order, but no alert address or no email sending key is set up, so nobody could be told. |
-| `operator-action` | The owner, or someone on the team, pressed Release or Cancel on this order in the console. |
+| `operator-action` | The owner, or someone on the team, pressed Release, Hold or Stop in PawScout only on this order in the console. The detail names the button: `release`, `hold` or `stop` (a line written before December 2026 says `cancel` for what is now Stop in PawScout only). |
 | `supplier-order-deleted` | Delete at CJ was pressed on this cancelled order, CJ accepted the delete, and reading it back showed that same order as `TRASH` or `CANCELLED` (the detail names the supplier order's id). |
 | `supplier-delete-unconfirmed` | Delete at CJ was pressed and CJ accepted the delete, but reading it back did not show the order gone. The detail names the supplier order's id and what was seen: `still CREATED` (or another status), `not found`, `answered as another order`, or `read-back failed`. Check the order in CJ's dashboard. |
 | `supplier-order-gone` | Delete at CJ was pressed, and CJ already showed this order as `TRASH` or `CANCELLED`, so nothing was sent. The detail names the supplier order's id and the status CJ showed. |
@@ -508,6 +531,15 @@ whose supplier order already existed, and which you may have paid by hand
 since, so the email makes no claim about payment either way. PawScout has not
 paid it. Check its state at the supplier: cancel it there if it is unpaid,
 and treat it as a return if it has been paid.
+
+**"Order `<name>` was taken over while its supplier order was being created"**
+Only when PawScout pays supplier orders itself. PawScout created a supplier
+order for the order, and while that request was in flight (it has to have
+taken more than ten minutes) something else took the order: a button pressed
+in the console, or another run. PawScout has not paid the new supplier order
+and has left the order as it now stands. The email names the supplier order.
+Look at the order in the console, and delete or cancel that supplier order at
+the supplier if the order is not going ahead.
 
 **"Order `<name>` was cancelled while its supplier order was being paid"**
 The order was cancelled in Shopify at the exact moment PawScout was paying

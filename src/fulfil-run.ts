@@ -596,6 +596,10 @@ export async function processDueOrders(
     // here, not inside the try, so the catch can say whether an order may
     // already exist at the supplier for it.
     let cjOrderId = o.cj_order_id ?? '';
+    // This run's claim on the row, once it has one: the value it wrote into
+    // claimed_until. It names that value to renew the claim before money can
+    // move and to let go of the row when it is done with it.
+    let claimUntil: string | null = null;
     try {
       // Take the row for this run before anything else is done to it. A
       // refused claim means another run already owns it - leave it entirely
@@ -606,8 +610,9 @@ export async function processDueOrders(
       // long batch would otherwise hand its last rows whatever is left of the
       // ten minutes once the run's own time is taken off.
       let claimed: boolean;
+      const until = new Date(clock() + CLAIM_MINUTES * 60_000).toISOString();
       try {
-        claimed = await store.claimDueOrder(o.shopify_order_id, nowIso, new Date(clock() + CLAIM_MINUTES * 60_000).toISOString());
+        claimed = await store.claimDueOrder(o.shopify_order_id, nowIso, until);
       } catch (ce) {
         // The database refused the write that takes the row. Nothing has been
         // done to this order yet, so say nothing about it anywhere and leave
@@ -617,6 +622,7 @@ export async function processDueOrders(
         continue;
       }
       if (!claimed) continue;
+      claimUntil = until;
       // Live-order gate (2026-09-19): a whitelist on Shopify's own state, read HERE,
       // just before money moves. Every check (cancelled/paid/fulfilled/address) always
       // applies; only the fraud-risk sub-check is skipped for a pay-retry (already has
@@ -827,6 +833,12 @@ export async function processDueOrders(
           }
           continue;
         }
+        // Prove the claim again before an order is made at the supplier. A run
+        // that stalled past its ten minutes may have lost the row: a Cancel
+        // and refund press can take it once the claim has lapsed.
+        const forCreate = await stillHolds(store, o, claimUntil, new Date(clock() + CLAIM_MINUTES * 60_000).toISOString(), 'created');
+        if (!forCreate.held) continue;
+        claimUntil = forCreate.claim;
         step = 'create';
         let found = false;
         try {
@@ -926,6 +938,26 @@ export async function processDueOrders(
         }
       }
 
+      // And once more straight before paying, for the same reason.
+      const forPay = await stillHolds(store, o, claimUntil, new Date(clock() + CLAIM_MINUTES * 60_000).toISOString(), 'paid');
+      if (!forPay.held) {
+        // The one loss the owner has to hear about: this run made the supplier
+        // order in this very turn (the row arrived without one), and the order
+        // was taken while that create call was in flight. Nothing is paid, but
+        // whoever took the order may have asked the supplier before the new
+        // order existed, so nothing else will mention it. A supplier order
+        // the row already carried is known to whoever holds the order now,
+        // and a proof the database refused is simply retried by the next run.
+        if (forPay.lost && !o.cj_order_id && cjOrderId && opts.alert) {
+          const name = o.order_name ?? o.shopify_order_id;
+          await deliverOrderAlert(store, o.shopify_order_id, {
+            subject: `Order ${name} was taken over while its supplier order was being created`,
+            text: `Order ${name} was taken over by something else (a button pressed in the console, or another run) while PawScout was creating supplier order ${cjOrderId} for it. PawScout has not paid it, and has left the order as it now stands. Look at the order in the console, and check supplier order ${cjOrderId} at the supplier: delete or cancel it there if this order is not going ahead.`
+          }, opts.alert);
+        }
+        continue;
+      }
+      claimUntil = forPay.claim;
       step = 'pay';
       try {
         await cj.payBalance(cjOrderId);
@@ -1063,9 +1095,39 @@ export async function processDueOrders(
           }
         }
       }
+    } finally {
+      // Let go of the row now that this run is done with it. A row left
+      // queued (a check that could not be read, a delivery quote that failed)
+      // would otherwise read as busy to the owner's buttons for ten of every
+      // fifteen minutes for as long as its check keeps failing. The due time
+      // is not touched, so when the run takes it again is exactly as before.
+      if (claimUntil) await store.releaseOrderClaim(o.shopify_order_id, claimUntil);
     }
   }
   return { submitted, awaiting, held, errored, skipped: false };
+}
+
+/** What the order run learns when it proves its claim again: it still holds
+ *  the row (and `claim` is its new claim), or it does not. `lost` tells the
+ *  two ways of not holding apart: true when the row is no longer this run's,
+ *  false when that could not be proved because the database refused the
+ *  write, which the next run simply tries again. */
+type ClaimProof = { held: true; claim: string } | { held: false; lost: boolean };
+
+/** The order run proves it still holds a row before money can move at the
+ *  supplier, and takes it for `untilIso`. When it does not hold the row, the
+ *  caller writes no status, no count and no trail line of the order's own
+ *  story, because whoever holds it now is writing that. */
+async function stillHolds(store: TenantStore, o: { shopify_order_id: string; order_name: string | null }, claim: string | null, untilIso: string, what: 'created' | 'paid'): Promise<ClaimProof> {
+  const name = o.order_name ?? o.shopify_order_id;
+  try {
+    if (claim && (await store.renewOrderClaim(o.shopify_order_id, claim, untilIso))) return { held: true, claim: untilIso };
+    console.warn(`order ${name}: this run no longer holds it, so nothing was ${what} at the supplier for it`);
+    return { held: false, lost: true };
+  } catch (e) {
+    console.warn(`order ${name}: could not prove this run still holds it, so nothing was ${what} at the supplier for it: ${e instanceof Error ? e.message : String(e)}`);
+    return { held: false, lost: false };
+  }
 }
 
 /** Poll submitted CJ orders; when a tracking number appears, write it to Shopify and mark fulfilled. */
