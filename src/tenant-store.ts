@@ -230,7 +230,11 @@ export interface OrderRow {
   currency: string | null;
   financial_status: string | null;
   risk_level: string | null;
-  status: 'received' | 'held' | 'queued' | 'submitted' | 'awaiting-payment' | 'fulfilled' | 'cancelled' | 'error';
+  /** 'declining': PawScout is cancelling and refunding it in Shopify on the
+   *  owner's press. 'declined': cancelled in Shopify and refunded in full,
+   *  confirmed by reading the order back. No other writer changes the status
+   *  or the reasons of a row in either (see updateOrder). */
+  status: 'received' | 'held' | 'queued' | 'submitted' | 'awaiting-payment' | 'fulfilled' | 'cancelled' | 'error' | 'declining' | 'declined';
   hold_reasons: string | null;
   cj_order_id: string | null;
   tracking_number: string | null;
@@ -242,6 +246,16 @@ export interface OrderRow {
   /** When the owner marked this row's supplier order as paid by hand (migration
    *  0047); null when they have not. The status stays 'awaiting-payment'. */
   owner_paid_at?: string | null;
+  /** One actor at a time (migration 0052). The time the caller that holds this
+   *  row last wrote here: the order run on a queued row, a cancel-and-refund
+   *  step on a declining one. It is that caller's proof that it still holds
+   *  the row, and it must name it to write anything more. */
+  claimed_until?: string | null;
+  /** When the owner's cancel and refund began (migration 0052). */
+  decline_started_at?: string | null;
+  /** When the cancel was sent to Shopify (migration 0052); null until then.
+   *  Set once per decline, before the send, by the one caller that holds the row. */
+  cancel_sent_at?: string | null;
 }
 
 /** The reason an awaiting-payment row carries while PawScout has not paid its
@@ -271,7 +285,8 @@ export type OrderEventKind =
   | 'tracking-found' | 'tracking-written' | 'tracking-write-failed'
   | 'cancel-received' | 'refund-received' | 'owner-alert-due' | 'owner-alerted' | 'owner-alert-unconfigured' | 'owner-alert-failed' | 'operator-action' | 'error'
   | 'owner-paid' | 'owner-paid-undone' | 'supplier-order-deleted' | 'supplier-delete-unconfirmed' | 'supplier-order-gone'
-  | 'money-read';
+  | 'money-read'
+  | 'decline-started' | 'decline-cj-clear' | 'decline-waiting' | 'decline-stopped' | 'decline-cancel-sent' | 'decline-confirmed' | 'decline-unconfirmed';
 
 /** One row of order_money: what Shopify says about an order's money, what CJ
  *  quoted and billed, and the profit sum worked out from them. The JSON
@@ -1144,16 +1159,192 @@ export class TenantStore {
    *  Shopify order can never become two supplier orders. No new status: a run
    *  that dies after claiming leaves nothing to clean up, and the row simply
    *  comes due again once `untilIso` has passed. Answers whether this caller
-   *  now owns the row. */
+   *  now owns the row.
+   *
+   *  The same statement writes `claimed_until = untilIso`. That value is this
+   *  run's claim: a button press reads a queued row with a claim in the future
+   *  as busy, and the run names the value to renew or release it. */
   async claimDueOrder(shopifyOrderId: string, nowIso: string, untilIso: string): Promise<boolean> {
     const r = await this.db
       .prepare(
-        `UPDATE orders SET fulfil_after = ?3, updated_at = ?4
+        `UPDATE orders SET fulfil_after = ?3, claimed_until = ?3, updated_at = ?4
          WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'queued' AND (fulfil_after IS NULL OR fulfil_after <= ?4)`
       )
       .bind(this.shop, shopifyOrderId, untilIso, nowIso)
       .run();
     return (r.meta.changes ?? 0) > 0;
+  }
+
+  // --- one actor at a time on an order (part 1b) ---
+  // A claim is a value, not just a time: the `untilIso` a caller last wrote
+  // (the order run through claimDueOrder or renewOrderClaim, a decline through
+  // claimDecline or renewDecline) is that caller's proof that it still holds
+  // the order. A caller that stalled on the network past its claim, and lost
+  // the order to another, is refused. Every write below is ONE statement
+  // (beginDecline: one batch of two), so nothing can land between its check
+  // and its write.
+  //
+  // "Busy" means: status is 'queued' AND claimed_until is later than now. Only
+  // the order run sets that, and only on a queued row, so a held or an error
+  // row is never busy, whatever claim it still carries.
+
+  /** Why a conditional write changed no row: 'busy' when the order run holds
+   *  the row right now, otherwise 'gone' (not in a status the caller named, or
+   *  not this shop's). */
+  private async refusedBecause(shopifyOrderId: string, nowIso: string): Promise<'busy' | 'gone'> {
+    const row = await this.getOrder(shopifyOrderId);
+    return row && row.status === 'queued' && !!row.claimed_until && row.claimed_until > nowIso ? 'busy' : 'gone';
+  }
+
+  /** Moves a row from one of `from` to `to`, unless the order run holds it.
+   *  Writes the status and clears the claim; the reasons and the due time are
+   *  the caller's to write. */
+  async moveOrder(shopifyOrderId: string, from: readonly OrderRow['status'][], to: 'queued' | 'held' | 'cancelled', nowIso: string): Promise<'moved' | 'busy' | 'gone'> {
+    if (from.length === 0) return 'gone';
+    const marks = from.map((_, i) => `?${i + 5}`).join(', ');
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET status = ?3, claimed_until = NULL, updated_at = ?4
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status IN (${marks})
+           AND NOT (status = 'queued' AND claimed_until IS NOT NULL AND claimed_until > ?4)`
+      )
+      .bind(this.shop, shopifyOrderId, to, nowIso, ...from)
+      .run();
+    if ((r.meta.changes ?? 0) > 0) return 'moved';
+    return this.refusedBecause(shopifyOrderId, nowIso);
+  }
+
+  /** The order run proves it still holds a queued row, and takes it for
+   *  longer: only the run whose claim is `heldUntilIso` is answered true. The
+   *  due time moves with the claim, as claimDueOrder writes both. */
+  async renewOrderClaim(shopifyOrderId: string, heldUntilIso: string, untilIso: string): Promise<boolean> {
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET claimed_until = ?4, fulfil_after = ?4
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'queued' AND claimed_until = ?3`
+      )
+      .bind(this.shop, shopifyOrderId, heldUntilIso, untilIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /** The order run lets go of a row it is done with, so a button is not told
+   *  "busy" about an order nothing is working on. Clears only the claim it
+   *  names (never one another caller has taken since), leaves the due time
+   *  alone, and never throws: a refused write is logged, and the claim then
+   *  simply runs out by itself. */
+  async releaseOrderClaim(shopifyOrderId: string, heldUntilIso: string): Promise<void> {
+    try {
+      await this.db
+        .prepare(`UPDATE orders SET claimed_until = NULL WHERE shop = ?1 AND shopify_order_id = ?2 AND claimed_until = ?3`)
+        .bind(this.shop, shopifyOrderId, heldUntilIso)
+        .run();
+    } catch (err) {
+      console.warn(`order claim not released for ${shopifyOrderId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Starts a cancel and refund: the row becomes 'declining', keeps its
+   *  reasons, and loses any claim and any earlier decline's marks. The trail
+   *  line 'decline-started' (detail 'was <the status it had>') is written in
+   *  the same batch, which is one transaction, so neither exists without the
+   *  other: the line is what every later step reads as "since this decline
+   *  began". Refused for a row the order run holds ('busy') and for a row in
+   *  no status of `from` ('gone'). */
+  async beginDecline(shopifyOrderId: string, from: readonly OrderRow['status'][], nowIso: string): Promise<'begun' | 'busy' | 'gone'> {
+    if (from.length === 0) return 'gone';
+    // The same test in both statements; only where the statuses start differs.
+    const takeable = (first: number) => `shop = ?1 AND shopify_order_id = ?2 AND status IN (${from.map((_, i) => `?${i + first}`).join(', ')})
+           AND NOT (status = 'queued' AND claimed_until IS NOT NULL AND claimed_until > ?3)`;
+    // The line first, from the row as it still is, so it can name the status
+    // the row had. ?4 is the real time: a trail line is stamped when it is
+    // written, whatever clock the caller runs on.
+    const res = await this.db.batch([
+      this.db
+        .prepare(
+          `INSERT INTO order_events (shop, shopify_order_id, seq, at, kind, detail)
+           SELECT shop, shopify_order_id,
+                  (SELECT COALESCE(MAX(e.seq), 0) + 1 FROM order_events e WHERE e.shop = ?1 AND e.shopify_order_id = ?2),
+                  ?4, 'decline-started', 'was ' || status
+           FROM orders WHERE ${takeable(5)}`
+        )
+        .bind(this.shop, shopifyOrderId, nowIso, new Date().toISOString(), ...from),
+      this.db
+        .prepare(
+          `UPDATE orders SET status = 'declining', claimed_until = NULL, decline_started_at = ?3, cancel_sent_at = NULL, updated_at = ?3
+           WHERE ${takeable(4)}`
+        )
+        .bind(this.shop, shopifyOrderId, nowIso, ...from)
+    ]);
+    if ((res[1]?.meta.changes ?? 0) > 0) return 'begun';
+    return this.refusedBecause(shopifyOrderId, nowIso);
+  }
+
+  /** One caller at a time works on a declining row: answers true for the
+   *  caller that took it, whose claim is `untilIso` from then on. */
+  async claimDecline(shopifyOrderId: string, nowIso: string, untilIso: string): Promise<boolean> {
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET claimed_until = ?4
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'declining' AND (claimed_until IS NULL OR claimed_until <= ?3)`
+      )
+      .bind(this.shop, shopifyOrderId, nowIso, untilIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /** The caller that holds a declining row proves it still does, and takes it
+   *  for longer: `untilIso` is its claim from then on. */
+  async renewDecline(shopifyOrderId: string, claim: string, untilIso: string): Promise<boolean> {
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET claimed_until = ?4
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'declining' AND claimed_until = ?3`
+      )
+      .bind(this.shop, shopifyOrderId, claim, untilIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /** Marks, before the send, that the cancel is going to Shopify. Only the
+   *  caller that holds the row can, and only once per decline: this one write,
+   *  which a single caller can win, is what keeps the cancel from being sent
+   *  twice. */
+  async markCancelSent(shopifyOrderId: string, claim: string, nowIso: string): Promise<boolean> {
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET cancel_sent_at = ?4, updated_at = ?4
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'declining' AND claimed_until = ?3 AND cancel_sent_at IS NULL`
+      )
+      .bind(this.shop, shopifyOrderId, claim, nowIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /** Ends a decline: the row leaves 'declining' for `to`, with these reasons
+   *  and no claim. Only the caller that still holds the row can. */
+  async endDecline(shopifyOrderId: string, claim: string, to: 'declined' | 'held' | 'cancelled', holdReasons: string[], nowIso: string): Promise<boolean> {
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET status = ?4, hold_reasons = ?5, claimed_until = NULL, updated_at = ?6
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'declining' AND claimed_until = ?3`
+      )
+      .bind(this.shop, shopifyOrderId, claim, to, JSON.stringify(holdReasons), nowIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
+  /** This shop's rows that are being cancelled and refunded, oldest first
+   *  (created_at, then order id), for the run that finishes what a press began. */
+  async listDecliningOrders(limit = 20): Promise<OrderRow[]> {
+    const rs = await this.db
+      .prepare(
+        `SELECT * FROM orders WHERE shop = ?1 AND status = 'declining'
+         ORDER BY created_at ASC, shopify_order_id ASC LIMIT ?2`
+      )
+      .bind(this.shop, Math.min(Math.max(Math.trunc(limit) || 1, 1), 50))
+      .all<OrderRow>();
+    return rs.results ?? [];
   }
 
   // --- order money ("see the money"): one row per order, read and shown only ---
@@ -1333,13 +1524,19 @@ export class TenantStore {
     return row?.n ?? 0;
   }
 
+  /** Writes the fields given and leaves the rest. One guard, in the statement
+   *  itself: on a row whose status is 'declining' or 'declined' the status and
+   *  the reasons stay exactly as they are (the other fields are still
+   *  written), so no webhook, run or button can write over an order PawScout
+   *  is cancelling and refunding, or has. Only the decline's own writes
+   *  (endDecline) take a row out of 'declining'. */
   async updateOrder(shopifyOrderId: string, fields: Partial<Pick<OrderRow, 'status' | 'hold_reasons' | 'cj_order_id' | 'tracking_number' | 'risk_level' | 'address_json'>>): Promise<void> {
     const now = new Date().toISOString();
     await this.db
       .prepare(
         `UPDATE orders SET
-           status = COALESCE(?3, status),
-           hold_reasons = COALESCE(?4, hold_reasons),
+           status = CASE WHEN status IN ('declining', 'declined') THEN status ELSE COALESCE(?3, status) END,
+           hold_reasons = CASE WHEN status IN ('declining', 'declined') THEN hold_reasons ELSE COALESCE(?4, hold_reasons) END,
            cj_order_id = COALESCE(?5, cj_order_id),
            tracking_number = COALESCE(?6, tracking_number),
            risk_level = COALESCE(?8, risk_level),
@@ -1351,10 +1548,11 @@ export class TenantStore {
       .run();
   }
 
-  /** Like updateOrder, but never touches a row whose status is 'cancelled' - one
-   *  statement, so a concurrent cancel cannot land between a check and this write.
-   *  Answers whether the row was written: false when it was cancelled, unknown, or
-   *  belongs to another shop. */
+  /** Like updateOrder, but never touches a row whose status is 'cancelled',
+   *  'declining' or 'declined' - one statement, so a concurrent cancel (in
+   *  Shopify, or PawScout's own cancel and refund) cannot land between a check
+   *  and this write. Answers whether the row was written: false when it was in
+   *  one of those three, unknown, or belongs to another shop. */
   async updateOrderUnlessCancelled(shopifyOrderId: string, fields: Partial<Pick<OrderRow, 'status' | 'hold_reasons' | 'cj_order_id' | 'tracking_number' | 'risk_level' | 'address_json'>>): Promise<boolean> {
     const now = new Date().toISOString();
     const r = await this.db
@@ -1367,7 +1565,7 @@ export class TenantStore {
            risk_level = COALESCE(?8, risk_level),
            address_json = COALESCE(?9, address_json),
            updated_at = ?7
-         WHERE shop = ?1 AND shopify_order_id = ?2 AND status <> 'cancelled'`
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status NOT IN ('cancelled', 'declining', 'declined')`
       )
       .bind(this.shop, shopifyOrderId, fields.status ?? null, fields.hold_reasons ?? null, fields.cj_order_id ?? null, fields.tracking_number ?? null, now, fields.risk_level ?? null, fields.address_json ?? null)
       .run();

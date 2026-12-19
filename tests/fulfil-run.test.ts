@@ -2135,6 +2135,82 @@ describe('one run owns a due row', () => {
     expect(await store.claimDueOrder('O1', new Date().toISOString(), new Date(Date.now() + 10 * 60_000).toISOString())).toBe(false);
   });
 
+  // Part 1b: the claim is a value on the row (claimed_until) that a button
+  // press reads as "busy". A run that leaves an order queued must let go of
+  // it when it is done, or the order would read as busy for ten of every
+  // fifteen minutes for as long as its check keeps failing.
+  it('the order run lets go of an order it leaves queued', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const t0 = Date.now();
+    const until = new Date(t0 + 10 * 60_000).toISOString();
+    let during: string | null | undefined;
+    const admin = (async () => {
+      during = (await store.getOrder('O1'))?.claimed_until;
+      throw new Error('gate api down');
+    }) as unknown as AdminGraphql;
+
+    await processDueOrders(store, fakeCj({ create: [], pay: [] }), admin, cfg('pawscout'), { now: () => t0 });
+
+    expect(during).toBe(until); // held while the run worked on it
+    const o = (await store.getOrder('O1'))!;
+    expect(o.status).toBe('queued');
+    expect(o.claimed_until).toBeNull();
+    expect(o.fulfil_after).toBe(until); // the run's own re-take timing is untouched
+  });
+
+  // What a Cancel and refund press does once a stalled run's claim has lapsed:
+  // it takes the order. The run must find that out before money can move.
+  const takenByAPress = (id: string) =>
+    env.DB.prepare(`UPDATE orders SET status = 'declining', claimed_until = NULL WHERE shop = ?1 AND shopify_order_id = ?2`).bind(SHOP, id).run();
+  /** A live-order admin fake that runs `onRead(n)` on the n-th gate read. */
+  function adminThat(onRead: (n: number) => Promise<unknown>): AdminGraphql {
+    let n = 0;
+    return (async (query: string) => {
+      if (!query.includes('pawscoutOrderGate')) return {};
+      n++;
+      await onRead(n);
+      return { order: { ...LIVE_ORDER } };
+    }) as unknown as AdminGraphql;
+  }
+
+  it('a run that lost its order neither creates nor pays at CJ', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    const admin = adminThat(async (n) => { if (n === 1) await takenByAPress('O1'); });
+
+    const r = await processDueOrders(store, fakeCj(spy), admin, cfg('pawscout'));
+
+    expect(spy.create).toEqual([]);
+    expect(spy.pay).toEqual([]);
+    expect(r).toMatchObject({ submitted: 0, awaiting: 0, held: 0, errored: 0 });
+    const o = (await store.getOrder('O1'))!;
+    expect([o.status, o.cj_order_id]).toEqual(['declining', null]);
+    expect((await store.listOrderEvents('O1')).some((e) => e.kind === 'supplier-order-created')).toBe(false);
+  });
+
+  it('a run that lost its order just before paying does not pay at CJ', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await seedWarehouse(store, 'CJ1', 'S1', 'v1');
+    await seedOrder(store, 'O1', [{ sku: 'S1', quantity: 1, cjPid: 'CJ1' }]);
+    await store.updateOrder('O1', { cj_order_id: 'CJORD-EXISTING' });
+    const spy = { create: [] as unknown[], pay: [] as string[] };
+    let reads = 0;
+    const admin = adminThat(async (n) => { reads = n; if (n === 2) await takenByAPress('O1'); });
+
+    const r = await processDueOrders(store, fakeCj(spy, UNPAID_AT_SUPPLIER), admin, cfg('pawscout'));
+
+    expect(reads).toBe(2); // the read just before paying did run
+    expect(spy.create).toEqual([]);
+    expect(spy.pay).toEqual([]);
+    expect(r).toMatchObject({ submitted: 0, awaiting: 0, held: 0, errored: 0 });
+    expect((await store.getOrder('O1'))!.status).toBe('declining');
+    expect((await store.listOrderEvents('O1')).some((e) => e.kind === 'paid')).toBe(false);
+  });
+
   // The ten minutes exist to stop a second run touching the same row, so they
   // have to start when the row is taken. Measured from the start of the run
   // instead, the last row of a slow batch keeps whatever is left of the ten
