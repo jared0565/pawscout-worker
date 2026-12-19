@@ -55,11 +55,52 @@ export const orderStatusAgent: CategoryAgent = {
       // keeps the plain Shopify status (which is at worst vague, never false).
       let stockout = false;
       let row: OrderRow | null = null;
+      let holds: string[] = [];
       try {
         row = await ctx.store.getOrderByName(order.name);
-        const holds = row?.hold_reasons ? (JSON.parse(row.hold_reasons) as string[]) : [];
-        stockout = row?.status === 'error' && holds.some((h) => typeof h === 'string' && h.startsWith('stockout'));
+        const parsed: unknown = row?.hold_reasons ? JSON.parse(row.hold_reasons) : [];
+        holds = Array.isArray(parsed) ? parsed.filter((h): h is string => typeof h === 'string') : [];
+        stockout = row?.status === 'error' && holds.some((h) => h.startsWith('stockout'));
       } catch { /* keep the Shopify status */ }
+
+      // PawScout is cancelling and refunding this order right now, or a cancel
+      // and refund was stopped and waits for the owner (order flow part 1b).
+      // Nothing about it is settled yet, so nothing is stated: not "being
+      // prepared", and not "cancelled" or "refunded" either, even when Shopify
+      // already shows the cancel. The draft waits for the owner.
+      if (row?.status === 'declining' || (row?.status === 'held' && holds.some((h) => h.startsWith('cancel-refund-stopped')))) {
+        return {
+          confident: true,
+          quotesFigure: false,
+          holdReason: 'order_being_cancelled',
+          facts: `Order ${order.name} is with the team, who are dealing with it now. Do NOT say it is being prepared or dispatched, do NOT give a dispatch or delivery estimate, and do NOT say it has been cancelled or refunded. Say the team is looking at the order and will be in touch by email. Never mention pricing, profit or a supplier.`,
+          data: { ...order, withTeam: true }
+        };
+      }
+
+      // Shopify shows the order cancelled, whoever cancelled it: it is never
+      // "being prepared" (F14). A refund is stated only when Shopify shows the
+      // order refunded in full; otherwise nothing is said about one and the
+      // draft waits for the owner. "The shop could not fulfil it" is said only
+      // for an order PawScout itself cancelled and refunded.
+      if (order.cancelledAt) {
+        const at = Date.parse(order.cancelledAt);
+        const on = Number.isFinite(at) ? dayMonth(at) : null;
+        const refunded = order.financialStatus === 'REFUNDED';
+        const declined = row?.status === 'declined';
+        const facts = `Order ${order.name} was cancelled${on ? ` on ${on}` : ''}${refunded ? ' and refunded in full' : ''}${declined ? ', because the shop could not fulfil it' : ''}.`
+          + ' Do NOT say it is being prepared or dispatched and do NOT give a delivery estimate.'
+          + (refunded ? '' : ' Do NOT say whether it was refunded.')
+          + ' Never mention pricing, profit or a supplier.';
+        return {
+          confident: true,
+          quotesFigure: true,
+          ...(refunded ? {} : { holdReason: 'refund_not_confirmed' }),
+          facts,
+          data: { ...order, cancelled: { on, refunded, declined } }
+        };
+      }
+
       if (stockout) {
         return {
           confident: true,
@@ -97,8 +138,14 @@ export const orderStatusAgent: CategoryAgent = {
 
   deterministicAppendix(g: Grounding): string | null {
     if (!g.confident) return null;
-    const o = g.data as (CustomerOrder & { stockout?: boolean; estimate?: Estimate }) | undefined;
+    const o = g.data as (CustomerOrder & {
+      stockout?: boolean; estimate?: Estimate; withTeam?: boolean;
+      cancelled?: { on: string | null; refunded: boolean; declined: boolean };
+    }) | undefined;
     if (!o) return null;
+    // Neither of these prints a tracking number or a status.
+    if (o.withTeam) return `Order ${o.name}: our team is looking at this order and will be in touch by email.`;
+    if (o.cancelled) return `Order ${o.name}: cancelled${o.cancelled.on ? ` on ${o.cancelled.on}` : ''}${o.cancelled.refunded ? ', refunded in full' : ''}.`;
     if (o.stockout) return `Order ${o.name}: temporarily held - an item is unexpectedly out of stock. Our team is arranging the quickest resolution and will contact you with your options.`;
     // A window is only printed while it is still ahead; past it, the line
     // keeps the dispatch day and gives no date that has already gone by.

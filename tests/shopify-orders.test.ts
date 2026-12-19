@@ -16,6 +16,20 @@ describe('recentOrdersForEmail', () => {
     const out = await recentOrdersForEmail(admin as any, 'a@b.com');
     expect(out[0]).toMatchObject({ name: '#1001', displayFulfillmentStatus: 'IN_TRANSIT', tracking: { number: 'TRK1', company: 'Royal Mail' } });
   });
+  // Order flow part 1b: the inbox must know a cancelled order from an open one.
+  it('reads when an order was cancelled, null when it was not, and asks Shopify for it', async () => {
+    const asked: string[] = [];
+    const node = (name: string, extra: Record<string, unknown>) => ({ node: { name, displayFulfillmentStatus: 'UNFULFILLED', displayFinancialStatus: 'PAID', createdAt: '2026-12-10T00:00:00Z', fulfillments: [], ...extra } });
+    const admin = async (q: string) => {
+      asked.push(q);
+      return q.includes('customers')
+        ? { customers: { edges: [{ node: { id: 'gid://shopify/Customer/1' } }] } }
+        : { customer: { orders: { edges: [node('#2001', { cancelledAt: '2026-12-18T10:00:05Z' }), node('#2002', { cancelledAt: null }), node('#2003', {})] } } };
+    };
+    const out = await recentOrdersForEmail(admin as any, 'a@b.com');
+    expect(out.map((o) => [o.name, o.cancelledAt])).toEqual([['#2001', '2026-12-18T10:00:05Z'], ['#2002', null], ['#2003', null]]);
+    expect(asked[asked.length - 1]).toContain('cancelledAt');
+  });
   const adminWith = (trackingInfo: unknown[]) => async (q: string) => q.includes('customers')
     ? { customers: { edges: [{ node: { id: 'gid://shopify/Customer/1' } }] } }
     : { customer: { orders: { edges: [{ node: {
