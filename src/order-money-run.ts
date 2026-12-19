@@ -36,13 +36,16 @@ const iso = (ms: number) => new Date(ms).toISOString();
 /** When an order's money should be read next. It is done only past the
  *  look-back: a settled order is still read once a day, so a refund, a late
  *  fee or a commission change shows within a day. `billRead` means a bill
- *  with a usable figure, or of a deleted or cancelled CJ order, was used. */
+ *  with a usable figure, or of a deleted or cancelled CJ order, was used. An
+ *  order PawScout cancelled and refunded ('declined') is settled as one
+ *  cancelled in Shopify is. */
 export function nextMoneyRead(i: { ageHours: number; status: OrderRow['status']; hasCjOrder: boolean; feeRecorded: boolean; billRead: boolean; billPaid: boolean }): { done: true } | { done: false; afterMinutes: number } {
   if (i.ageHours > MONEY_LOOKBACK_DAYS * 24) return { done: true };
   const feeSettled = i.feeRecorded || i.ageHours > 48;
+  const ended = i.status === 'cancelled' || i.status === 'declined';
   const cjSettled = i.hasCjOrder
-    ? i.billRead && (i.billPaid || i.status === 'fulfilled' || i.status === 'cancelled')
-    : i.status === 'cancelled';
+    ? i.billRead && (i.billPaid || i.status === 'fulfilled' || ended)
+    : ended;
   if (feeSettled && cjSettled) return { done: false, afterMinutes: 1440 };
   return { done: false, afterMinutes: i.ageHours < 2 ? 15 : 360 };
 }

@@ -773,6 +773,69 @@ async function pullCheckAddressChangeAlert(
 
 const OLD_ADDRESS = { name: 'Old Name', address1: 'Old Street', address2: '', city: 'Oldtown', province: '', zip: 'X1 1XX', countryCode: 'GB', phone: '0000000000' };
 
+// Order flow part 1b. PawScout's own cancel comes back as Shopify's cancel
+// notice and its refund notice: neither may write over the ending. And a CJ
+// order the trail shows deleted or gone counts as no CJ order in these emails.
+describe('an order PawScout is cancelling, and a CJ order that is gone', () => {
+  let store: TenantStore;
+  beforeEach(() => { store = new TenantStore(env.DB, SHOP); });
+
+  for (const status of ['declining', 'declined'] as const) {
+    it(`a cancel notice for an order PawScout is ${status} is recorded and changes nothing`, async () => {
+      await seedOrder(store, 'X1', status, { cjOrderId: 'SD-X1' });   // a CJ order id on the row would raise an alert on any other status
+      expect(await applyCancel(store, 'X1')).toEqual({ changed: false, alert: null });
+      expect(await applyCancel(store, 'X1')).toEqual({ changed: false, alert: null });   // a redelivery
+      expect((await store.getOrder('X1'))!.status).toBe(status);
+      expect((await store.listOrderEvents('X1')).map((e) => [e.kind, e.detail])).toEqual([['cancel-received', `was ${status}`]]);
+    });
+
+    it(`a refund notice for an order PawScout is ${status} is recorded and changes nothing: no hold, no alert`, async () => {
+      await seedOrder(store, 'X2', status, { cjOrderId: 'SD-X2' });
+      const info = { orderId: 'X2', refundId: '77', amount: 24.99, currency: 'GBP' };
+      expect(await applyRefund(store, info)).toEqual({ changed: false, alert: null });
+      expect(await applyRefund(store, info)).toEqual({ changed: false, alert: null });
+      const row = (await store.getOrder('X2'))!;
+      expect([row.status, row.hold_reasons]).toEqual([status, '[]']);
+      expect((await store.listOrderEvents('X2')).map((e) => [e.kind, e.detail])).toEqual([['refund-received', 'refund 77: GBP 24.99']]);
+    });
+  }
+
+  it('a refund notice for an order PawScout is declining holds nothing when the row has no CJ order either', async () => {
+    await seedOrder(store, 'X3', 'declining');
+    expect(await applyRefund(store, { orderId: 'X3', refundId: '78', amount: 5, currency: 'GBP' })).toEqual({ changed: false, alert: null });
+    const row = (await store.getOrder('X3'))!;
+    expect([row.status, row.hold_reasons]).toEqual(['declining', '[]']);
+  });
+
+  it('a CJ order the trail shows deleted or gone counts as no CJ order: no "supplier order exists" email on a cancel or a refund', async () => {
+    for (const [id, kind, detail] of [['G1', 'supplier-order-deleted', 'SD-G1'], ['G2', 'supplier-order-gone', 'SD-G2 TRASH']] as const) {
+      await seedOrder(store, id, 'held', { cjOrderId: `SD-${id}` });
+      await store.addOrderEvent(id, kind, detail);
+      expect(await applyRefund(store, { orderId: id, refundId: '5', amount: 5, currency: 'GBP' })).toEqual({ changed: true, alert: null });
+      expect((await store.getOrder(id))!.hold_reasons).toBe('["refunded"]');
+      expect(await applyCancel(store, id)).toEqual({ changed: true, alert: null });
+      expect((await store.getOrder(id))!.status).toBe('cancelled');
+    }
+  });
+
+  it('a repeat cancel delivery raises no "supplier order exists" email either once the trail shows the CJ order gone', async () => {
+    await seedOrder(store, 'G3', 'held', { cjOrderId: 'SD-G3' });
+    const first = await applyCancel(store, 'G3');
+    expect(first.alert?.subject).toBe('Order #G3 was cancelled and a supplier order exists for it');   // nobody was told: the caller never delivered it
+    await store.addOrderEvent('G3', 'supplier-order-deleted', 'SD-G3');
+    expect(await applyCancel(store, 'G3')).toEqual({ changed: false, alert: null });
+  });
+
+  it('the emails for an order waiting for payment are not touched by a gone line', async () => {
+    await seedOrder(store, 'G4', 'awaiting-payment', { cjOrderId: 'SD-G4' });
+    await store.addOrderEvent('G4', 'supplier-order-gone', 'SD-G4 TRASH');
+    const refund = await applyRefund(store, { orderId: 'G4', refundId: '9', amount: 5, currency: 'GBP' });
+    expect(refund.alert?.subject).toBe('Order #G4 was refunded GBP 5.00 (refund 9)');
+    const cancel = await applyCancel(store, 'G4');
+    expect(cancel.alert?.subject).toBe('Order #G4 was cancelled: do NOT pay the supplier');
+  });
+});
+
 describe('owner alert text is safe to send as-is', () => {
   it('contains no em or en dash across every alerting path', async () => {
     const store = new TenantStore(env.DB, SHOP);

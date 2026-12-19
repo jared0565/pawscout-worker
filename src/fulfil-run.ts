@@ -1301,6 +1301,16 @@ export async function recheckUnsettledSupplierOrders(
   const pages = Math.ceil(count / max);
   const page = Math.floor(now.getTime() / 900_000) % pages;
   const rows = await store.listUnsettledSupplierOrders(max, page * max);
+  // Orders whose supplier order the trail shows deleted or gone (spec 7.8
+  // step 8): such a held or error order is still stopped below, but nobody is
+  // told "a supplier order exists" for it. Read once per run; if it cannot be
+  // read, no order counts as gone and the alerts go out as before.
+  let supplierGone = new Set<string>();
+  try {
+    supplierGone = await store.supplierGoneOrderIds();
+  } catch (e) {
+    console.warn(`unsettled supplier order recheck: gone supplier orders not read: ${e instanceof Error ? e.message : String(e)}`);
+  }
 
   for (const o of rows) {
     checked++;
@@ -1364,7 +1374,10 @@ export async function recheckUnsettledSupplierOrders(
           // that looks handled and an owner who was never told. A marker
           // that cannot be recorded leaves the row exactly as it was, for
           // the next run to try again.
-          const alert = o.cj_order_id ? stoppedWithSupplierOrder(o.order_name ?? o.shopify_order_id, o.cj_order_id, decision.reason) : null;
+          // An order waiting for payment has a live supplier order by what
+          // its status means, whatever an older trail line says.
+          const supplierOrderCounts = o.status === 'awaiting-payment' || !supplierGone.has(o.shopify_order_id);
+          const alert = o.cj_order_id && supplierOrderCounts ? stoppedWithSupplierOrder(o.order_name ?? o.shopify_order_id, o.cj_order_id, decision.reason) : null;
           if (alert && !(await recordAlertDue(store, o.shopify_order_id, alert))) {
             console.warn(`stop not written for ${o.order_name ?? o.shopify_order_id}: the alert could not be recorded first`);
             continue;

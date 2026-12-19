@@ -2451,6 +2451,29 @@ describe('recheckUnsettledSupplierOrders: unsettled supplier orders are re-read 
     expect((await store.getOrder('O1'))?.address_json).toBe('not valid json{');
   });
 
+  // Order flow part 1b (spec 7.8 step 8): a CJ order the trail shows deleted
+  // or gone counts as no CJ order, so the stop is written but nobody is told
+  // "a supplier order exists". An order waiting for payment is not touched.
+  it('a held order whose CJ order the trail shows deleted is stopped without a "supplier order exists" alert', async () => {
+    const store = new TenantStore(env.DB, SHOP);
+    await store.insertOrderIfNew({ shopifyOrderId: 'H1', orderName: '#H1', totalPrice: 15, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'held', holdReasons: ['fulfil: x'], addressJson: JSON.stringify(ADDRESS), lineItemsJson: null, fulfilAfter: null });
+    await store.updateOrder('H1', { cj_order_id: 'CJORD-H1' });
+    await store.addOrderEvent('H1', 'supplier-order-deleted', 'CJORD-H1');
+    await seedAwaiting(store, 'A1', 'CJORD-A1');
+    await store.addOrderEvent('A1', 'supplier-order-gone', 'CJORD-A1 TRASH');
+    const alerts: { subject: string; text: string }[] = [];
+    const send = async (subject: string, text: string) => { alerts.push({ subject, text }); return 'sent' as const; };
+
+    const r = await recheckUnsettledSupplierOrders(store, liveAdmin({ order: { displayFinancialStatus: 'REFUNDED' } }), send);
+
+    expect(r).toMatchObject({ checked: 2, stopped: 2 });
+    const h1 = await store.getOrder('H1');
+    expect([h1?.status, JSON.parse(h1!.hold_reasons!)]).toEqual(['held', ['fulfil: x', 'refunded']]);
+    expect((await store.listOrderEvents('H1')).map((e) => e.kind)).not.toContain('owner-alert-due');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].subject).toContain('#A1');
+  });
+
   it('held and error rows carrying a supplier order are watched; without one they are not', async () => {
     const store = new TenantStore(env.DB, SHOP);
     await store.insertOrderIfNew({ shopifyOrderId: 'HELD-WITH', orderName: '#HELD-WITH', totalPrice: 15, currency: 'GBP', financialStatus: 'paid', riskLevel: null, status: 'held', holdReasons: ['not-paid'], addressJson: JSON.stringify(ADDRESS), lineItemsJson: null, fulfilAfter: null });

@@ -431,6 +431,11 @@ describe('nextMoneyRead', () => {
   it('stops after 45 days whatever else', () => {
     expect(nextMoneyRead({ ...base, ageHours: 45 * 24 + 1 })).toEqual({ done: true });
   });
+  // Order flow part 1b: an order PawScout cancelled and refunded is settled as a cancelled one is.
+  it('reads a declined order once a day, with or without a CJ order', () => {
+    expect(nextMoneyRead({ ageHours: 72, status: 'declined', hasCjOrder: false, feeRecorded: true, billRead: false, billPaid: false })).toEqual({ done: false, afterMinutes: 1440 });
+    expect(nextMoneyRead({ ageHours: 72, status: 'declined', hasCjOrder: true, feeRecorded: true, billRead: true, billPaid: false })).toEqual({ done: false, afterMinutes: 1440 });
+  });
 });
 
 describe('quotedLiveFromTrail', () => {
