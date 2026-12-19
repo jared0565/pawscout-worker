@@ -81,14 +81,16 @@ export const orderStatusAgent: CategoryAgent = {
       // Shopify shows the order cancelled, whoever cancelled it: it is never
       // "being prepared" (F14). A refund is stated only when Shopify shows the
       // order refunded in full; otherwise nothing is said about one and the
-      // draft waits for the owner. "The shop could not fulfil it" is said only
-      // for an order PawScout itself cancelled and refunded.
+      // draft waits for the owner. No reason is given, also for an order
+      // PawScout itself cancelled and refunded: the owner presses that button
+      // for any reason (the customer asked, a duplicate, a doubt), PawScout
+      // does not know which, and Shopify shows none.
       if (order.cancelledAt) {
         const at = Date.parse(order.cancelledAt);
         const on = Number.isFinite(at) ? dayMonth(at) : null;
         const refunded = order.financialStatus === 'REFUNDED';
         const declined = row?.status === 'declined';
-        const facts = `Order ${order.name} was cancelled${on ? ` on ${on}` : ''}${refunded ? ' and refunded in full' : ''}${declined ? ', because the shop could not fulfil it' : ''}.`
+        const facts = `Order ${order.name} was cancelled${on ? ` on ${on}` : ''}${refunded ? ' and refunded in full' : ''}.`
           + ' Do NOT say it is being prepared or dispatched and do NOT give a delivery estimate.'
           + (refunded ? '' : ' Do NOT say whether it was refunded.')
           + ' Never mention pricing, profit or a supplier.';

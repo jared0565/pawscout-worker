@@ -960,6 +960,20 @@ Decided while building, beyond the plan's text:
 - A run that lost its order after creating at CJ (call 17) emails the owner,
   because a CJ order then exists that no run is watching.
 
+Changed by the independent review of this branch (2026-12-19), each with a
+test that failed first:
+
+- **The customer is given no reason for a cancelled order, also a declined
+  one.** The plan had the reply say "because the shop could not fulfil it"
+  for every declined order. In this part the only way to `declined` is the
+  owner's press, for any reason, and neither PawScout nor Shopify knows it.
+- **Once the combined press has deleted at CJ, every answer and email says
+  so.** A cancel that then fails used to be reported as "nothing was
+  cancelled or refunded", with the delete nowhere in the sentence.
+- **An hour after the cancel was sent, the owner is told only what was
+  read:** that Shopify does not show the order cancelled (and whether it
+  shows anything refunded), or that Shopify could not be read at all.
+
 Not known until one real order has been cancelled this way: whether the
 worker's token can use `write_orders` once it is granted; whether Shopify
 accepts the cancel exactly as written; how fast Shopify shows an order

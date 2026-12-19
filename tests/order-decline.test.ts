@@ -102,6 +102,8 @@ async function seed(id: string, status: OrderRow['status'], holdReasons: string[
 const reasons = async (id: string) => JSON.parse((await store.getOrder(id))!.hold_reasons!) as string[];
 const trail = async (id: string) => (await store.listOrderEvents(id)).map((e) => [e.kind, e.detail]);
 const cancels = (calls: string[]) => calls.filter((c) => c === 'cancel').length;
+/** What every answer and email carries once this cancel and refund has deleted the order at CJ. */
+const DELETED = (cjId: string) => ` The unpaid order at CJ, ${cjId}, was deleted at your press and stays deleted.`;
 const SENT_TEXT = 'The cancel was sent to Shopify, which has not confirmed it yet. PawScout reads the order again on each 15 minute run and emails you when Shopify shows it, or after an hour if it does not.';
 
 describe('the cancel and refund ending', () => {
@@ -361,16 +363,24 @@ describe('the cancel and refund ending', () => {
   });
 
   it('not confirmed an hour after the cancel was sent: the owner is told and the order is held with the button again', async () => {
-    const cases: [string, Reply[]][] = [['D13', [OPEN]], ['D14', [OPEN, new Error('Shopify HTTP 503')]]];
-    for (const [id, reads] of cases) {
+    // What the owner is told follows what the deciding read showed: an order
+    // Shopify shows open with nothing refunded, one it shows open with a
+    // refund on it, and one Shopify could not be read for at all.
+    const cases: [string, Reply[], string][] = [
+      ['D13', [OPEN], 'Shopify has not shown this order as cancelled an hour after the cancel was sent. Nothing shows as refunded. Look at the order in Shopify, or press Cancel and refund again.'],
+      ['D13b', [OPEN, node({ fin: 'PARTIALLY_REFUNDED', net: '19.99', refunded: '5.00' })], 'Shopify has not shown this order as cancelled an hour after the cancel was sent. It shows GBP 5.00 refunded. Look at the order in Shopify, or press Cancel and refund again.'],
+      ['D14', [OPEN, new Error('Shopify HTTP 503')], 'Shopify could not be read an hour after the cancel was sent, so PawScout does not know whether this order was cancelled or refunded. Look at the order in Shopify before you press Cancel and refund again.']
+    ];
+    for (const [id, reads, told] of cases) {
       const o = await seed(id, 'held', ['kept']);
       const sh = fakeAdmin(reads); const d = deps({ admin: sh.admin, cj: fakeCj({ asks: [NONE] }).cj });
       await startDecline(d, o);
       expect(await continueDecline(d, id, { attended: true })).toEqual({ state: 'waiting', text: SENT_TEXT });
       clock.t += 61 * 60_000;
       const r = await continueDecline(d, id, { attended: true });
-      expect(r).toEqual({ state: 'stopped', text: 'Shopify has not shown this order as cancelled an hour after the cancel was sent. Nothing shows as refunded. Look at the order in Shopify, or press Cancel and refund again.' });
+      expect(r).toEqual({ state: 'stopped', text: told });
       expect((await store.getOrder(id))!.status).toBe('held');
+      expect(sent.find((m) => m.subject === `Order #${id}: the cancel and refund could not be confirmed`)!.text).toBe(`${told} Order in Shopify: https://dec.myshopify.com/admin/orders/${id}`);
       expect(await reasons(id)).toEqual(['kept', STOP_NOT_CONFIRMED]);
       // Told by email also when the owner is at the console: this one is always sent.
       expect(sent.filter((s) => s.subject === `Order #${id}: the cancel and refund could not be confirmed`)).toHaveLength(1);
@@ -454,6 +464,75 @@ describe('the cancel and refund ending', () => {
     expect(await reasons('D22')).toContain(STOP_CJ_UNPAID);
     expect(await trail('D22')).toContainEqual(['decline-stopped', `${STOP_CJ_UNPAID}: SD-D22 CREATED`]);
     expect(cancels(sh.calls)).toBe(0);
+  });
+
+  // The combined press deletes at CJ first, and that cannot be undone. Every
+  // answer and email after it says so, also one that says nothing was
+  // cancelled or refunded in Shopify.
+  it('once the combined press has deleted at CJ, a refused cancel still says the CJ order was deleted', async () => {
+    const o = await seed('D24', 'held', [STOP_CJ_UNPAID], 'SD-D24');
+    const sh = fakeAdmin([OPEN], userError('no', 'INVALID'));
+    const cj = fakeCj({ asks: [live('D24', 'CREATED')], finds: [held('D24', 'CREATED'), held('D24', 'TRASH')] });
+    const d = deps({ admin: sh.admin, cj: cj.cj });
+    await startDecline(d, o);
+    const r = await continueDecline(d, 'D24', { attended: true, deleteAtCj: true });
+    expect(r).toEqual({ state: 'stopped', text: 'Shopify refused the cancel (INVALID). Nothing was cancelled or refunded. Look at the order in Shopify.' + DELETED('SD-D24') });
+    expect(cj.deletes).toEqual(['N-D24']);
+    expect(await reasons('D24')).toEqual([STOP_SHOPIFY_REFUSED]);   // "CJ holds an unpaid order" no longer stands
+    expect(cancels(sh.calls)).toBe(1);
+  });
+
+  it('once the combined press has deleted at CJ, a wait and the give-up email an hour later both say so', async () => {
+    const o = await seed('D25', 'held', [STOP_CJ_UNPAID], 'SD-D25');
+    const sh = fakeAdmin([OPEN, new Error('Shopify HTTP 503')]);   // readable before the delete, not after it
+    const cj = fakeCj({ asks: [live('D25', 'CREATED'), live('D25', 'TRASH')], finds: [held('D25', 'CREATED'), held('D25', 'TRASH')] });
+    const d = deps({ admin: sh.admin, cj: cj.cj });
+    await startDecline(d, o);
+    expect(await continueDecline(d, 'D25', { attended: true, deleteAtCj: true })).toEqual({
+      state: 'waiting',
+      text: 'Not finished: Shopify did not answer. Nothing has been cancelled or refunded. PawScout tries again on each 15 minute run for up to an hour, and emails you the result.' + DELETED('SD-D25')
+    });
+    expect(cj.deletes).toEqual(['N-D25']);
+    clock.t += 61 * 60_000;
+    const gaveUp = 'PawScout could not get the answers it needs within an hour, so nothing was cancelled or refunded. Press Cancel and refund again to retry.' + DELETED('SD-D25');
+    expect(await continueDecline(d, 'D25', { attended: false })).toEqual({ state: 'stopped', text: gaveUp });
+    expect(sent.map((m) => [m.subject, m.text])).toEqual([['Order #D25: the cancel and refund was stopped', `${gaveUp} Order in Shopify: https://dec.myshopify.com/admin/orders/D25`]]);
+    expect(cancels(sh.calls)).toBe(0);
+  });
+
+  it('a cancel the run finishes after the press deleted at CJ still says who deleted it', async () => {
+    const o = await seed('D26', 'held', [STOP_CJ_UNPAID], 'SD-D26');
+    const sh = fakeAdmin([OPEN, new Error('Shopify HTTP 503'), OPEN, DONE]);
+    const cj = fakeCj({ asks: [live('D26', 'CREATED'), live('D26', 'TRASH')], finds: [held('D26', 'CREATED'), held('D26', 'TRASH')] });
+    const d = deps({ admin: sh.admin, cj: cj.cj });
+    await startDecline(d, o);
+    expect((await continueDecline(d, 'D26', { attended: true, deleteAtCj: true })).state).toBe('waiting');
+    clock.t += 15 * 60_000;
+    // The run asks CJ again and reads its order as TRASH: that newer line must
+    // not replace "deleted at your press" in what the owner is told.
+    expect(await continueDecline(d, 'D26', { attended: false })).toEqual({
+      state: 'declined', text: 'Order #D26 is cancelled and GBP 24.99 was refunded in full. Shopify confirmed both.' + DELETED('SD-D26')
+    });
+    expect(await trail('D26')).toContainEqual(['decline-cj-clear', 'SD-D26 TRASH']);
+    expect(sent[0].text).toContain('Its unpaid order at CJ, SD-D26, was deleted first at your press.');
+    expect(sent[0].text).not.toContain('it shows its order SD-D26 as');
+    expect(cj.deletes).toEqual(['N-D26']);
+  });
+
+  it('an order CJ already shows gone at the combined press is not called deleted by PawScout', async () => {
+    const o = await seed('D27', 'held', [STOP_CJ_UNPAID], 'SD-D27');
+    const sh = fakeAdmin([OPEN, OPEN, DONE]);
+    // Live when asked, gone by the time the delete looks: somebody removed it at CJ in between.
+    const cj = fakeCj({ asks: [live('D27', 'CREATED')], finds: [held('D27', 'TRASH')] });
+    const d = deps({ admin: sh.admin, cj: cj.cj });
+    await startDecline(d, o);
+    expect(await continueDecline(d, 'D27', { attended: true, deleteAtCj: true })).toEqual({
+      state: 'declined', text: 'Order #D27 is cancelled and GBP 24.99 was refunded in full. Shopify confirmed both.'
+    });
+    expect(cj.deletes).toEqual([]);
+    expect(await trail('D27')).toContainEqual(['decline-cj-clear', 'SD-D27 gone']);
+    expect(sent[0].text).toContain('CJ was asked first: it shows its order SD-D27 as gone.');
+    expect(sent[0].text).not.toContain('deleted');
   });
 
   it('the 15 minute run never deletes at CJ', async () => {

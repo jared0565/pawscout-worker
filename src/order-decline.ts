@@ -122,6 +122,19 @@ export async function resumeDeclines(deps: DeclineDeps): Promise<{ checked: numb
 export async function continueDecline(
   deps: DeclineDeps, shopifyOrderId: string, opts: { attended: boolean; deleteAtCj?: boolean }
 ): Promise<DeclineOutcome> {
+  const r = await workDecline(deps, shopifyOrderId, opts);
+  if (r.state === 'busy') return r;
+  // Whatever happened in Shopify afterwards, an answer says so when this
+  // cancel and refund deleted the order at CJ: that cannot be undone, and
+  // "nothing was cancelled or refunded" alone would hide it.
+  let note = '';
+  try { note = deletedNote(await sinceStartOf(deps.store, shopifyOrderId)); } catch { /* the answer stands without it */ }
+  return note ? { ...r, text: r.text + note } : r;
+}
+
+async function workDecline(
+  deps: DeclineDeps, shopifyOrderId: string, opts: { attended: boolean; deleteAtCj?: boolean }
+): Promise<DeclineOutcome> {
   const now = deps.now ?? Date.now;
   const iso = () => new Date(now()).toISOString();
 
@@ -234,7 +247,9 @@ async function clearAtCj(w: Work, deleteAtCj: boolean): Promise<DeclineOutcome |
   if (!(await renew(w))) return BUSY;
   const del = await deleteAtSupplier(w.deps.store, cj, w.row);
   if (del.ok || del.gone) {
-    await w.deps.store.addOrderEvent(w.id, 'decline-cj-clear', `${o.cjOrderId} deleted`);
+    // 'deleted' only for a delete of PawScout's own that CJ confirmed; an
+    // order somebody else removed in the meantime is 'gone'.
+    await w.deps.store.addOrderEvent(w.id, 'decline-cj-clear', `${o.cjOrderId} ${del.ok ? 'deleted' : 'gone'}`);
     return null;
   }
   // The owner reads the delete's own sentence; an email, were one ever due
@@ -278,18 +293,24 @@ async function readBack(w: Work, first: CancelState | null): Promise<DeclineOutc
   const sentAt = Date.parse(w.cancelSentAt ?? '');
   if (Number.isFinite(sentAt) && w.now() - sentAt < DECLINE_GIVE_UP_MS) return wait(w, 'Shopify has not confirmed the cancel yet');
 
-  // An hour after the cancel was sent, by what Shopify last showed.
+  // An hour after the cancel was sent, by what Shopify showed in this call.
   if (last?.cancelledAt) {
     const fin = statusWord(last.financialStatus ?? '');
     const owed = money(last.currency, last.netPaid);
     const text = `Shopify shows this order cancelled, but its refund is not complete an hour later (${fin}, ${owed} not refunded). Check the refund in Shopify.`;
     return endTelling(w,
-      () => ({ subject: `Order ${w.name} was cancelled, but its refund could not be confirmed`, text: `${text} PawScout has stopped checking this order. Order in Shopify: ${w.link}` }),
+      (since) => ({ subject: `Order ${w.name} was cancelled, but its refund could not be confirmed`, text: `${text}${deletedNote(since)} PawScout has stopped checking this order. Order in Shopify: ${w.link}` }),
       () => w.deps.store.endDecline(w.id, w.claim, 'cancelled', ['shopify-cancelled', REFUND_NOT_CONFIRMED], w.iso()),
       ['decline-unconfirmed', `cancelled; ${fin}; net paid ${owed}`],
       { state: 'stopped', text });
   }
-  return stop(w, STOP_NOT_CONFIRMED, 'Shopify has not shown this order as cancelled an hour after the cancel was sent. Nothing shows as refunded. Look at the order in Shopify, or press Cancel and refund again.');
+  // The owner is told only what was read. No read that worked in this call
+  // means PawScout does not know, and says that.
+  if (!last) {
+    return stop(w, STOP_NOT_CONFIRMED, 'Shopify could not be read an hour after the cancel was sent, so PawScout does not know whether this order was cancelled or refunded. Look at the order in Shopify before you press Cancel and refund again.');
+  }
+  const refundShown = Math.round(last.refunded * 100) > 0 ? `It shows ${money(last.currency, last.refunded)} refunded.` : 'Nothing shows as refunded.';
+  return stop(w, STOP_NOT_CONFIRMED, `Shopify has not shown this order as cancelled an hour after the cancel was sent. ${refundShown} Look at the order in Shopify, or press Cancel and refund again.`);
 }
 
 // ---- the endings -----------------------------------------------------------
@@ -340,7 +361,7 @@ async function stop(w: Work, reason: string, text: string, o: { detail?: string;
   const kept = reasonsOf(w.row).filter((r) => !r.startsWith('cancel-refund-stopped') && !r.startsWith('awaiting-payment:') && r !== reason);
   const mail = o.emailText ?? text;
   const alert = reason === STOP_NOT_CONFIRMED
-    ? () => ({ subject: `Order ${w.name}: the cancel and refund could not be confirmed`, text: `${mail} Order in Shopify: ${w.link}` })
+    ? (since: OrderEventRow[]) => ({ subject: `Order ${w.name}: the cancel and refund could not be confirmed`, text: `${mail}${deletedNote(since)} Order in Shopify: ${w.link}` })
     : w.attended ? null : stoppedAlert(w, mail);
   return endMaybeTelling(w, alert,
     () => w.deps.store.endDecline(w.id, w.claim, 'held', [...kept, reason], w.iso()),
@@ -348,8 +369,8 @@ async function stop(w: Work, reason: string, text: string, o: { detail?: string;
     { state: 'stopped', text });
 }
 
-function stoppedAlert(w: Work, sentence: string): () => OwnerAlert {
-  return () => ({ subject: `Order ${w.name}: the cancel and refund was stopped`, text: `${sentence} Order in Shopify: ${w.link}` });
+function stoppedAlert(w: Work, sentence: string): (since: OrderEventRow[]) => OwnerAlert {
+  return (since) => ({ subject: `Order ${w.name}: the cancel and refund was stopped`, text: `${sentence}${deletedNote(since)} Order in Shopify: ${w.link}` });
 }
 
 type TrailLine = [OrderEventKind, string];
@@ -419,17 +440,39 @@ async function renew(w: Work): Promise<boolean> {
 /** The trail lines of this decline: those after the newest `decline-started`
  *  line, or the whole trail when there is none. */
 async function sinceStart(w: Work): Promise<OrderEventRow[]> {
-  const trail = await w.deps.store.listOrderEvents(w.id);
+  return sinceStartOf(w.deps.store, w.id);
+}
+
+async function sinceStartOf(store: TenantStore, shopifyOrderId: string): Promise<OrderEventRow[]> {
+  const trail = await store.listOrderEvents(shopifyOrderId);
   for (let i = trail.length - 1; i >= 0; i--) if (trail[i].kind === 'decline-started') return trail.slice(i + 1);
   return trail;
 }
 
-/** What the declined email says about CJ, from the newest `decline-cj-clear`
- *  line of this decline; no line gives no sentence. */
+const CJ_DELETED = ' deleted';
+
+/** One sentence, with a space before it, when this decline deleted the order
+ *  at CJ at the owner's press (its `decline-cj-clear` line says `<id>
+ *  deleted`); else nothing. Every answer and every email of the decline
+ *  carries it from then on. */
+function deletedNote(since: OrderEventRow[]): string {
+  for (const e of since) {
+    const d = e.detail ?? '';
+    if (e.kind === 'decline-cj-clear' && d.endsWith(CJ_DELETED) && d.length > CJ_DELETED.length) {
+      return ` The unpaid order at CJ, ${d.slice(0, -CJ_DELETED.length)}, was deleted at your press and stays deleted.`;
+    }
+  }
+  return '';
+}
+
+/** What the declined email says about CJ, from the `decline-cj-clear` lines
+ *  of this decline: its own delete when there was one (a later run then reads
+ *  that order as TRASH, which must not hide who deleted it), else the newest
+ *  line; no line gives no sentence. */
 function cjLine(since: OrderEventRow[]): string {
-  let detail: string | null = null;
-  for (let i = since.length - 1; i >= 0 && detail === null; i--) if (since[i].kind === 'decline-cj-clear') detail = since[i].detail ?? '';
-  if (detail === null || detail === '') return '';
+  const lines = since.filter((e) => e.kind === 'decline-cj-clear').map((e) => e.detail ?? '');
+  const detail = lines.find((d) => d.endsWith(CJ_DELETED)) ?? lines[lines.length - 1] ?? '';
+  if (detail === '') return '';
   if (detail === 'none') return 'CJ was asked first: it holds no order for this purchase.';
   const cut = detail.lastIndexOf(' ');
   if (cut <= 0) return '';

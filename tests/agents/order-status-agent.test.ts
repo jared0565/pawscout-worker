@@ -148,10 +148,15 @@ describe('orderStatusAgent and a cancelled order', () => {
     expect(orderStatusAgent.deterministicAppendix(g)).toBe('Order #2001: cancelled on 18 December, refunded in full.');
   });
 
-  it('an order PawScout declined says the shop could not fulfil it', async () => {
+  // The owner can press Cancel and refund for any reason (the customer asked,
+  // a duplicate, a doubt), and Shopify shows none. So the customer is given no
+  // reason: "the shop could not fulfil it" would be a guess.
+  it('an order PawScout declined is given no reason, because PawScout does not know the reason', async () => {
     vi.spyOn(orders, 'recentOrdersForEmail').mockResolvedValue([REFUNDED]);
     const g = await orderStatusAgent.ground(withStore(rowStore({ status: 'declined', hold_reasons: '[]' }), 'where is my order?'));
-    expect(g.facts).toBe('Order #2001 was cancelled on 18 December and refunded in full, because the shop could not fulfil it.' + NO_PREPARING + NEVER);
+    expect(g.facts).toBe('Order #2001 was cancelled on 18 December and refunded in full.' + NO_PREPARING + NEVER);
+    expect(g.facts).not.toContain('could not fulfil');
+    expect((g.data as { cancelled: unknown }).cancelled).toEqual({ on: '18 December', refunded: true, declined: true });
     expect(g.holdReason).toBeUndefined();
   });
 
