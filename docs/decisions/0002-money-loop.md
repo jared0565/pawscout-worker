@@ -850,3 +850,119 @@ marked paid by hand in Shopify so no card was charged, run on production
   diagnostic route: order number `8016041476434`, `SD26061516452006560001`,
   `TRASH`), so it carries neither, and it keeps the button until one press
   records it as gone.
+
+### 2026-12-19, Cancel and refund (order flow part 1b)
+
+Built and tested; not deployed at the date of this entry, and nothing below
+has been shown on a live order yet. The plan is
+`docs/superpowers/plans/2026-12-18-order-flow-part-1b-cancel-and-refund.md`.
+
+What was read before building:
+
+- CJ's answer for an order number it has never held (one live read,
+  2026-12-18 17:52Z, through the read-only diagnostic route with a made-up
+  number): HTTP 400, code `1600300`, `"order not found"`. One read is the
+  whole evidence. If CJ words it differently one day, a cancel waits and
+  then stops after an hour with "no answer": the safe side.
+- `findOrderByNumber` answers null for more than "none": also for an empty
+  answer, and for an order object that carries no id PawScout can read,
+  which can be a live order. So null is never read as "CJ holds no order".
+  The ending asks CJ through a new three-way question (an order, none, or
+  unreadable), and only CJ's explicit "order not found" counts as none.
+- Shopify's `orderCancel` runs as a job: its answer does not say the cancel
+  is done. It is irreversible and needs `write_orders`.
+- The worker's Shopify caller repeats a call up to four times on a busy or
+  failed answer. A cancel sent through it unchanged could reach Shopify four
+  times, so the cancel goes out marked "once".
+
+What was decided:
+
+- **CJ is asked before Shopify, always.** A live order at CJ stops the
+  cancel and nothing is refunded. A customer is never refunded while CJ
+  could still be paid for the same purchase.
+- **One write on the order row comes before the single send.** Only one
+  caller can win that write, and a row that carries it is never sent again:
+  after an answer that leaves it unknown whether Shopify ran the cancel,
+  only reading Shopify back decides. The one repeat is inside a single send,
+  when Shopify turned the call away as too busy before running it. A second
+  cancel can go out only if the owner presses again after a stop, and that
+  press reads Shopify first.
+- **Only Shopify's read-back makes an order `declined`:** cancelled, and net
+  payment (received less refunded) zero. Shopify's answer to the cancel
+  never does.
+- **The cancel does not restock** (`restock: false`). PawScout holds its own
+  stock figures and a restock from Shopify would add units on top of them.
+  The units return with the next nightly stock sync.
+- **The state of a cancel lives on the order row** (`claimed_until`,
+  `decline_started_at`, `cancel_sent_at`, migration 0052), not in the
+  timeline: a timeline write can be refused, and it is stamped with the real
+  time whatever clock the caller runs on.
+- **Nothing here acts by itself.** Every cancel starts with the owner's
+  second click. The one unattended step is the 15 minute run finishing a
+  cancel the owner started, and it never deletes at CJ.
+
+The builder's calls. The owner approved the plan with these in it on
+2026-12-19; seven were put to the owner in a summary and none was discussed
+one by one, so any of them can be changed by a later decision:
+
+1. Stop in PawScout only stays on every queued, held and error order (the
+   design lists it for an order's first 60 minutes only).
+2. Release stays on every held and error order, except one whose CJ order is
+   known to be deleted or gone: a release would ask the owner to pay an
+   order that no longer exists.
+3. Two new statuses, `declining` and `declined`.
+4. A cancel the owner started is finished by the 15 minute run whatever the
+   mode switch says. It gives up if the cancel could not be sent within 60
+   minutes of the press.
+5. Sixty minutes after the cancel was sent without Shopify confirming it,
+   the order leaves `declining`: `cancelled` with `refund-not-confirmed`
+   when Shopify shows it cancelled but not refunded in full, otherwise
+   `held` again. The owner is emailed either way. So two hours is the
+   longest an order is "being cancelled".
+6. The cancel is sent once per press (above).
+7. "Refunded in full" means cancelled with net payment zero (above).
+8. Only an order Shopify shows as `PAID` is cancelled by the button.
+9. The new owner emails are not shipped switched off: each can only follow
+   the owner's own press, and "the owner is told if it cannot be confirmed"
+   is a must-never rule.
+10. The combined button, Delete at CJ, cancel and refund, is built here. It
+    deletes at CJ only at the press, and only after Shopify has been read as
+    cancellable.
+11. Only CJ's explicit "order not found" counts as "CJ holds no order".
+12. When PawScout's record names a CJ order and CJ finds nothing under the
+    order number, CJ is asked once more by the recorded id.
+13. An order somebody else already cancelled in Shopify ends as `cancelled`,
+    never as `declined`.
+14. The inbox holds its draft for any cancelled order Shopify does not show
+    as refunded, and says nothing about a refund in it.
+15. I paid this, Not paid after all and Delete at CJ keep their own server
+    checks; the table only decides whether they are shown.
+16. The combined button appears only once one cancel and refund has ended as
+    `declined` on this shop. Until then nothing proves the worker's token
+    can cancel, and deleting at CJ first could leave a paid order with no CJ
+    order and a cancel Shopify refuses.
+17. The order run proves it still holds an order before it creates or pays
+    at CJ. This changes the existing run: without it, a run that stalled for
+    more than ten minutes could create or pay a CJ order for an order the
+    owner is cancelling at that moment.
+
+Decided while building, beyond the plan's text:
+
+- No Cancel and refund button next to an order held as `refunded`, `on-hold`
+  or `already-fulfilled`: Shopify has dealt with it, or will not let it be
+  cancelled.
+- Once an order's CJ order is known to be deleted or gone, the emails that
+  tell the owner to check that CJ order are no longer sent for a held,
+  queued or error order. They are kept for an order waiting for payment,
+  sent or fulfilled, where a "gone" line is not enough to rest on.
+- A press whose work fails after the order was taken answers "started", not
+  an error: the order is `declining` and the 15 minute run goes on with it.
+- A run that lost its order after creating at CJ (call 17) emails the owner,
+  because a CJ order then exists that no run is watching.
+
+Not known until one real order has been cancelled this way: whether the
+worker's token can use `write_orders` once it is granted; whether Shopify
+accepts the cancel exactly as written; how fast Shopify shows an order
+cancelled and refunded; what the net payment reads while a refund is
+pending; which codes a refused cancel carries; whether it works on an order
+paid through Managed Markets; whether Shopify gives the card fee back.

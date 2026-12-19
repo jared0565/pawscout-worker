@@ -8,7 +8,7 @@ import { SENDING_DOMAIN } from './email';
 import { JOB_STAMP_DAILY, JOB_STAMP_PIPELINE, JOB_STAMP_MARKETS } from './jobs';
 import { defaultFetch } from './safe-fetch';
 import { adminForShop } from './inbox/invoice-routes';
-import { probeGrantedScopes, missingScopes, REDIRECT_SCOPES } from './shopify-scopes';
+import { probeGrantedScopes, missingScopes, REDIRECT_SCOPES, ORDER_CANCEL_SCOPES } from './shopify-scopes';
 
 /**
  * System states register (2026-07-06, owner request after the stale
@@ -113,6 +113,11 @@ export async function collectSystemStates(
   let redirectValue = 'Unknown';
   let redirectOn: boolean | null = null;
   let redirectDetail = 'granted scopes could not be read';
+  // Cancel and refund needs write_orders (order flow part 1b). Read from the
+  // same probe; a probe that fails is "Probe failed", never "MISSING".
+  let cancelValue = 'Not probed';
+  let cancelOn: boolean | null = null;
+  let cancelDetail = 'no Shopify token stored';
   const admin = tenant ? await adminForShop(env, store, fetchImpl).catch(() => null) : null;
   if (admin) {
     const probe = await probeGrantedScopes(admin);
@@ -126,16 +131,25 @@ export async function collectSystemStates(
       redirectDetail = redirectOn
         ? 'archives can create a URL redirect; the no-movement cull is able to act'
         : `missing ${missing.join(', ')} - every archive refuses with 'missing-scope' and the cull is dormant. Add both in the Dev Dashboard, then reload this page to re-probe.`;
+      const cancelMissing = missingScopes(probe.granted, ORDER_CANCEL_SCOPES);
+      cancelOn = cancelMissing.length === 0;
+      cancelValue = cancelOn ? 'Granted' : 'MISSING';
+      cancelDetail = cancelOn
+        ? 'Cancel and refund can cancel an order in Shopify and refund it in full'
+        : `${cancelMissing.join(', ')} is not granted: Cancel and refund answers that it has no permission. Add it in the app's Versions page, then click Update in the shop.`;
     } else {
       // An unreachable API is NOT the same fact as a missing scope, and saying
       // so is the whole point. Leaving these null keeps the chip informational.
       scopesValue = 'Probe failed';
       scopesDetail = probe.error;
       redirectDetail = `probe failed: ${probe.error}`;
+      cancelValue = 'Probe failed';
+      cancelDetail = `probe failed: ${probe.error}`;
     }
   } else if (tenant) {
     scopesDetail = 'token could not be opened from the vault';
     redirectDetail = scopesDetail;
+    cancelDetail = scopesDetail;
   }
 
   const groups: SystemStatesReport['groups'] = [
@@ -240,6 +254,7 @@ export async function collectSystemStates(
         { key: 'conn.shopify', label: 'Shopify', value: tenant ? 'Connected' : 'NOT CONNECTED', on: !!tenant, detail: tenant ? 'granted scopes are probed live below; the tenants row records only the last token write' : undefined, source: 'tenants row' },
         { key: 'conn.shopify.scopes', label: 'Granted scopes (live)', value: scopesValue, on: scopesOn, detail: scopesDetail, source: 'Admin API currentAppInstallation.accessScopes (NOT tenants.scopes, which is stale)' },
         { key: 'conn.shopify.redirects', label: 'Archive redirect scopes', value: redirectValue, on: redirectOn, detail: redirectDetail, source: 'Admin API currentAppInstallation.accessScopes' },
+        { key: 'conn.shopify.orderCancel', label: 'Cancel and refund permission', value: cancelValue, on: cancelOn, detail: cancelDetail, source: 'Admin API currentAppInstallation.accessScopes' },
         { key: 'conn.cj', label: 'CJ supplier key', value: cjCred ? 'Stored' : 'Not stored', on: !!cjCred, source: "supplier_credentials supplier='cj'" },
         { key: 'conn.resend', label: 'Resend API key', value: env.RESEND_API_KEY ? 'Present' : 'MISSING', on: !!env.RESEND_API_KEY, detail: 'worker secret; email cannot send without it', source: 'worker secret RESEND_API_KEY' },
         { key: 'conn.openrouter', label: 'LLM API key', value: env.OPENROUTER_API_KEY ? 'Present' : 'MISSING', on: !!env.OPENROUTER_API_KEY, detail: 'worker secret; drafting and curation need it', source: 'worker secret OPENROUTER_API_KEY' }
