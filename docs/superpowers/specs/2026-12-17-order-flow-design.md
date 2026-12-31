@@ -1285,6 +1285,49 @@ from one order and not yet a rule.
   11.10 for delivery, at the exchange rate setting), fee 1.49, no partner
   commission. Profit GBP 12.36, on CJ's bill, above the minimum of GBP 3.
 
+### What the rehearsal of part 1b showed (order #1005, 2026-12-30)
+
+The owner asked for no real card, so #1005 was a test order: Shopify's own test
+mode in one browser session, GBP 11.99, one item. The cancel worked. PawScout's
+ending did not: the order ended as "cancelled, refund not confirmed" and not as
+**Declined**. It is one order, so each line below is evidence from one order
+and not yet a rule.
+
+- **The worker can cancel.** The permission was granted that day, and Shopify
+  accepted the cancel exactly as it is written. Its cancel notice came back
+  3 seconds after the send. The order showed the staff note, and Shopify's
+  order page said it had emailed the customer.
+- **CJ was asked first** and answered that it held no order.
+- **The refund stayed pending.** Shopify's refund notice also came within
+  3 seconds, but it says a refund was made, not that the money has arrived.
+  The refund still read pending on 2026-12-31 at 05:41 UTC, nine and a half
+  hours later. Shopify's help page says up to 2 business days.
+- **While a refund is pending, Shopify goes on showing the order as paid**,
+  with the full amount as net payment. Only the order's transactions show that
+  a refund is on its way.
+- **So one hour was too short.** Step 6 of 7.8 tells the owner to look when
+  nothing is confirmed within an hour. That hour ran out and PawScout emailed
+  that the refund could not be confirmed, which would happen on any refund
+  that stays pending for longer than an hour. Changed on 2026-12-31: once
+  Shopify shows the order cancelled and its refund pending, PawScout says so
+  once and goes on reading for up to 7 days after the cancel was sent. In
+  every other case the hour stands. No order has gone through the longer wait
+  yet.
+- **The stock came back by itself.** 999 before the order, 998 after it and
+  after the cancel, 999 again on 2026-12-31 at 05:41 UTC, with nothing put
+  back through Shopify.
+- **Shopify's fraud verdict read "none"**, 7 minutes after the payment. It is
+  a test order, so it does not settle the last row of the table in 7.4.
+  Verdicts of real orders do.
+
+Still not known: money going back to a real card; whether Shopify keeps its
+card fee; what the emails look like as received; which codes a refused cancel
+carries; a cancel on an order paid through Managed Markets.
+
+**The rule in section 8 is not met yet.** The profit check of part 1c does not
+act before one order has ended as Declined on the live shop, and the combined
+button (delete at CJ, cancel and refund) stays hidden until then.
+
 ## 13. Left to the builder
 
 The names of tables, columns, statuses, events and settings. The exact SQL and

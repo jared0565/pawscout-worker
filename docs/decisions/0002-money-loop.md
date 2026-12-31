@@ -980,3 +980,55 @@ accepts the cancel exactly as written; how fast Shopify shows an order
 cancelled and refunded; what the net payment reads while a refund is
 pending; which codes a refused cancel carries; whether it works on an order
 paid through Managed Markets; whether Shopify gives the card fee back.
+
+### 2026-12-31, Cancel and refund: the rehearsal, and how long a refund may take
+
+Part 1b has been live since 2026-12-19. The permission `write_orders` was
+granted on 2026-12-30, and the button was pressed for the first time that day,
+on test order #1005 (GBP 11.99, Shopify's test mode in one browser session,
+because the owner asked for no real card). Times are UTC.
+
+| Time | What happened |
+|---|---|
+| 20:07:38 | The order arrived and was queued for its hour. |
+| 20:08:51 | Cancel and refund was pressed: the order became `declining`. |
+| 20:08:55 | CJ answered that it held no order. The cancel was sent. |
+| 20:08:59 | Shopify's refund notice and cancel notice arrived. |
+| 20:09:00 | Shopify did not show it refunded in full: `decline-waiting`. |
+| 21:15:07 | More than an hour after the send, Shopify showed it cancelled, `PAID`, net paid GBP 11.99. It ended as `cancelled` with `refund-not-confirmed`, and the owner was emailed. |
+
+The cancel passed. The ending did not: Shopify kept the refund pending, and an
+hour is less than the up to 2 business days its help page gives.
+
+What was decided (pull request 42, live since 2026-12-31 08:03):
+
+- **A pending refund is waited for, up to 7 days after the cancel was sent.**
+  This changes call 5 of the 2026-12-19 entry. Its hour, and its "two hours is
+  the longest", now hold only while Shopify has not shown the refund as
+  pending. Seven days is the builder's figure: 2 business days with a weekend
+  and public holidays in between.
+- **The order stays `declining`, marked `refund-pending`, and the owner is
+  told once.** A refund that fails, or is not complete after the 7 days, ends
+  as before, `cancelled` with `refund-not-confirmed`, and the email says which.
+- **`declined` keeps its one meaning** (call 7): cancelled, and nothing left to
+  refund. A pending refund is never called done.
+- **A failed read during the wait ends nothing.** Before, it would have put an
+  order Shopify had already cancelled back to `held`, with the button on it.
+
+What the rehearsal settled of the list that ends the 2026-12-19 entry, on this
+one test order:
+
+| Question | Answer |
+|---|---|
+| Can the worker's token use `write_orders`? | Yes. |
+| Does Shopify accept the cancel as written? | Yes. |
+| How fast does Shopify show it? | The cancel within 3 seconds or so. The refund was still pending at the last read, 2026-12-31 05:41. |
+| What does the net payment read while a refund is pending? | The full amount, with the order still `PAID`. |
+| Which codes does a refused cancel carry? | Not known: nothing was refused. |
+| Does it work through Managed Markets? | Not known. |
+| Does Shopify give the card fee back? | Not known: a test order has no real fee. |
+
+Not proven: an order that ends as `declined`, the new wait on any order, money
+reaching a real card, and the emails as received. Until one order has ended as
+`declined`, the combined button stays hidden (call 16) and nothing in part 1c
+may cancel by itself.
