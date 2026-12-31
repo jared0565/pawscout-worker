@@ -496,7 +496,10 @@ export async function draftReply(
   // Design 2026-12-02: the touch (first, follow-up, final close) counts our sent
   // replies to the ADDRESS on every thread. The final close asks nothing at all.
   const touch = supplierLane ? supplierTouchOf(grounding) : 'first';
-  const seller = !supplierLane && (agent.category === 'affiliate' || input.reading?.senderRole === 'marketer' || input.reading?.senderRole === 'creator');
+  // The limit follows what the reply may say (programme.ts), not the role alone: a
+  // partnership question from a sender the reader could not place ran to 107 words.
+  const seller = !supplierLane && input.reading?.senderRole !== 'customer'
+    && (input.programme === 'full' || input.programme === 'link' || agent.category === 'affiliate' || input.reading?.senderRole === 'marketer' || input.reading?.senderRole === 'creator');
   const maxWords = offNiche ? OFF_NICHE_MAX_WORDS
     : touch === 'final_close' ? SUPPLIER_CLOSE_MAX_WORDS
     : touch === 'follow_up' ? SUPPLIER_FOLLOW_UP_MAX_WORDS
@@ -535,11 +538,14 @@ export async function draftReply(
   // list when there is no reading. Remembered per body, so the final draft is not
   // asked about twice.
   const asks = input.reading ? input.reading.openAsks : result.value.customerAsks ?? [];
+  // The line the sweep adds under the reply (order status, delivery days) answers
+  // too, and those agents are told to leave the date to it.
+  const appendix = grounding.confident ? agent.deterministicAppendix(grounding) : null;
   const checked = new Map<string, string[]>();
   const openAfter = async (body: string): Promise<string[]> => {
     const known = checked.get(body);
     if (known) return known;
-    const open = await unansweredAsks(llm, store, cfg, asks, body);
+    const open = await unansweredAsks(llm, store, cfg, asks, appendix ? `${body}\n\n${appendix}` : body);
     checked.set(body, open);
     return open;
   };

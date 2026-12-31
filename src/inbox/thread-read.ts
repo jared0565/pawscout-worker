@@ -113,7 +113,7 @@ const READER_SYSTEM =
   '"openAsks": array of the sender\'s questions or requests that no "Active Paw:" reply has answered yet, each a short plain sentence, [] when none; ' +
   '"offered": one short line saying what they offer us, "" when nothing; ' +
   '"alreadyAnswered": array of short lines, what our replies have already told them, [] when nothing; ' +
-  '"replyNeeded": false ONLY when the sender\'s messages after our last reply contain no question or request and are just an acknowledgement (thanks, ok, noted), otherwise true; ' +
+  '"replyNeeded": false ONLY when the sender\'s messages after our last reply contain no question or request and are just an acknowledgement (thanks, ok, noted), or when we have not replied yet and their message is only seasonal or holiday wishes, with no question, request or offer (a hope of working together is not an offer); otherwise, including a bare hello, true; ' +
   '"productQuery": only when senderRole is customer and they ask about a product, that product as a short shop search phrase of 2 to 5 words (for example "gps tracker dog collar"), else null; ' +
   '"senderName": the sender\'s own name exactly as they sign or introduce themselves in their own messages (for example "Best regards, Jennie" gives "Jennie"), else null; never guess it from the email address, the company or the display name; ' +
   '"supplier": only for goods-supplier or logistics, else null: {"company", "contactName", "website" (a full http or https address they gave, else null), "storeLinks" (their Alibaba or other online store addresses they gave), ' +

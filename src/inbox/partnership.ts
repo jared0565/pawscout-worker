@@ -220,6 +220,23 @@ const RATE_AFTER_RE = /^\s*(?:commission|cut\b|rate\b|share\b|rev(?:enue)?\s*sha
 // without answering it, because neither side of the number held a commission word.
 const RATE_ASKED_RE = /^\s*(?:(?:be|is|sounds?|seems?)\s+)?(?:fair|ok|okay|fine|acceptable|reasonable|possible)\b[^.!?\n]{0,30}\?|^\s*work\b[^.!?\n]{0,20}\?/;
 const RATE_BEFORE_RE = /\b(?:commission|compensation|cut|rate|rev(?:enue)?\s*share|profit\s*share|payout|agree(?:\s+on)?|offer(?:\s+(?:me|us))?|give\s+(?:me|us)|pay\s+(?:me|us)|accept|open\s+to|settle\s+(?:on|for)|how\s+about)\s+(?:(?:is|of|at|be|would|will|just|only|about|around|a|an)\s+){0,3}$/;
+// Percentages that are never a rate for the sender: a discount, a growth promise,
+// a statistic about shoppers (review 2026-12-31).
+const NOT_A_RATE_AFTER_RE = /^\s*(?:(?:\w+\s+)?(?:off|discounts?|codes?|coupons?|vouchers?|cashback)|more|higher|better|extra|increase|growth|uplift|boost|lift|of\s+(?:\w+\s+){0,2}(?:shoppers?|visitors?|customers?|people|stores?|buyers?|traffic|users?))\b/;
+// "can I get 2%?", "what if I work for 3%?"
+const RATE_WANTED_RE = /\b(?:get|earn|take|receive|have|consider|want|need|do|for)\s+(?:(?:a|an|just|only|about|around|at|least)\s+){0,2}$/;
+/** They ask for a percentage for themselves. */
+export function asksForRate(text: string): boolean {
+  const t = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  return [...t.matchAll(RATE_PCT_RE)].some((m) => {
+    const at = m.index ?? 0;
+    const before = t.slice(Math.max(0, at - 40), at);
+    const after = t.slice(at + m[0].length, at + m[0].length + 60);
+    return !NOT_A_RATE_AFTER_RE.test(after)
+      && (RATE_AFTER_RE.test(after) || RATE_ASKED_RE.test(after) || RATE_BEFORE_RE.test(before) || RATE_WANTED_RE.test(before));
+  });
+}
+
 /** Every percentage the sender names as a rate for themselves. */
 function namedRates(text: string): number[] {
   const rates: number[] = [];
@@ -259,11 +276,15 @@ export function detectServicePitch(text: string): boolean {
  * affiliate programme, or want another kind of arrangement. Message TEXT only. */
 export function refusesProgramme(text: string): boolean {
   const t = text.toLowerCase();
+  // Asking whether we offer another kind is a question, not a refusal.
+  const statements = t.split(/(?<=[.!?])\s+|\n+/).filter((s) => !s.trimEnd().endsWith('?')).join('\n');
   // "for" (design 2026-11-19): "not looking for affiliate opportunities".
   return /\bnot\s+(?:looking|interested|keen|wanting|willing|able)\s+(?:to|in|for)\s+(?:\w+\s+){0,4}?(?:referral|affiliate)/.test(t)
-    || /\b(?:rather than|instead of|beyond|more than)\s+(?:\w+\s+){0,3}?(?:referral|affiliate)/.test(t)
-    || /\b(?:different|another|alternative|other)\s+(?:kind|type|form|sort)\s+of\s+(?:partnership|collaboration|arrangement|deal)\b/.test(t);
+    // "more than an affiliate", never "more than 20 affiliate programmes".
+    || /\b(?:rather than|instead of|beyond|more than(?=\s+(?:an?|the|just|only|your|being|simply)\b))\s+(?:\w+\s+){0,3}?(?:referral|affiliate)/.test(t)
+    || OTHER_KIND_RE.test(statements);
 }
+const OTHER_KIND_RE = /\b(?:different|another|alternative|other)\s+(?:kind|type|form|sort)\s+of\s+(?:partnership|collaboration|arrangement|deal)\b/;
 
 /** An invited applicant INSISTING on a different arrangement instead of the
  * programme they were pointed at: refusing the referral/affiliate model in so
@@ -277,7 +298,8 @@ export function refusesProgramme(text: string): boolean {
 export function detectAlternativeCollaboration(text: string): boolean {
   const t = text.toLowerCase();
   const otherArrangement =
-    /\bhands[-\s]on\b/.test(t)
+    OTHER_KIND_RE.test(t)
+    || /\bhands[-\s]on\b/.test(t)
     || /\b(?:growth|strategic|consulting|advisory|management|equity)\s+(?:partnership|collaboration|arrangement|role|model)\b/.test(t)
     || /\b(?:results?|performance|revenue|profit)[-\s]based\s+(?:partnership|collaboration|arrangement|model)\b/.test(t)
     || /\b(?:consultan(?:t|cy)|retainer|profit[-\s]shar(?:e|ing)|manage your (?:ads|marketing|store|campaigns))\b/.test(t);

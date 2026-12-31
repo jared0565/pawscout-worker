@@ -669,12 +669,13 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
  * Runtime self-correction loop. Check the draft against the bar; while it fails,
  * ask `revise` (the LLM-backed reviser, injected so this stays pure/testable) to
  * fix it, handing over the concrete issues as feedback. Returns the BEST candidate
- * seen (fewest issues, then the fewest words over the limit), so a revision that
+ * seen (fewest open questions, then fewest other issues, then the fewest words over
+ * the limit), so a revision that
  * makes things worse never wins, and a reviser failure (null) degrades to the
  * current draft. Bounded by `maxAttempts`. The word tie-break is from the audit of
  * 2026-12-31: a 153-word draft cut to 115 still had one issue, so the longer
- * original was kept. `deeper` is a second, costlier check (the answer check),
- * asked only of a draft the pure rules pass.
+ * original was kept. `deeper` is the answer check: it reads every candidate, and an
+ * answer a few words too long always beats a short reply that dodges.
  */
 export async function refineUntilClean<T extends { bodyText: string }>(
   initial: T,
@@ -683,22 +684,23 @@ export async function refineUntilClean<T extends { bodyText: string }>(
   maxAttempts = 2,
   deeper?: (candidate: T) => Promise<string[]>
 ): Promise<T> {
-  const inspect = async (c: T): Promise<string[]> => {
+  const inspect = async (c: T): Promise<{ issues: string[]; rank: number[] }> => {
+    const open = deeper ? await deeper(c) : [];
     const issues = findDraftIssues(c.bodyText, ctx);
-    return issues.length || !deeper ? issues : deeper(c);
+    return { issues: [...open, ...issues], rank: [open.length, issues.length, Math.max(0, countWords(c.bodyText) - (ctx.maxWords ?? 110))] };
   };
-  const overBy = (c: T) => Math.max(0, countWords(c.bodyText) - (ctx.maxWords ?? 110));
+  const better = (a: number[], b: number[]) => { const i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i]; };
   let current = initial;
-  let currentIssues = await inspect(current);
+  let seen = await inspect(current);
   let best = initial;
-  let bestCount = currentIssues.length;
+  let bestRank = seen.rank;
 
-  for (let i = 0; i < maxAttempts && currentIssues.length > 0; i++) {
-    const revised = await revise(current, currentIssues);
+  for (let i = 0; i < maxAttempts && seen.issues.length > 0; i++) {
+    const revised = await revise(current, seen.issues);
     if (!revised) break; // reviser unavailable -> keep the best so far
     current = revised;
-    currentIssues = await inspect(current);
-    if (currentIssues.length < bestCount || (currentIssues.length === bestCount && overBy(current) < overBy(best))) { best = current; bestCount = currentIssues.length; }
+    seen = await inspect(current);
+    if (better(seen.rank, bestRank)) { best = current; bestRank = seen.rank; }
   }
   return best;
 }

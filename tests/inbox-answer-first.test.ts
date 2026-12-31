@@ -24,6 +24,7 @@ import {
   AFFILIATE_APPLY_URL, PARTNERSHIP_STANCE, STANDARD_COMMISSION_PCT, TIER_MAX_PCT, TIER_REVIEW_ORDERS,
   buildServiceProveFirst, buildSignupInvite, buildSecondTouch, detectRateAboveStandard, refusesProgramme,
 } from '../src/inbox/partnership';
+import { draftReply } from '../src/inbox/draft';
 import { DEFAULT_INBOX } from '../src/inbox/types';
 import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
 
@@ -53,6 +54,45 @@ describe('refineUntilClean: a shorter draft that is still over the limit wins (a
   });
 });
 
+// Review 2026-12-31: the answer outranks the word count, whichever came first.
+describe('refineUntilClean: a draft that answers beats one that dodges', () => {
+  const dodge = { bodyText: 'You can see our whole range on the website today.' };
+  const answers = { bodyText: `We have no need for caps at the moment. ${'word '.repeat(12)}`.trim() };
+  const open = async (c: { bodyText: string }) => (c.bodyText.includes('caps') ? [] : ['The reply does not answer this: "Which caps?"']);
+  it('even when the answer runs a few words over the limit', async () => {
+    const out = await refineUntilClean(dodge, async () => answers, { maxWords: 15 }, 1, open);
+    expect(out).toBe(answers);
+  });
+  it('and a short dodge never replaces it', async () => {
+    const seen: string[][] = [];
+    const out = await refineUntilClean(answers, async (_p, issues) => { seen.push(issues); return dodge; }, { maxWords: 15 }, 1, open);
+    expect(out).toBe(answers);
+    expect(seen[0].length).toBe(1); // only the length was at fault
+  });
+});
+
+// Review 2026-12-31: the order-status and shipping agents leave the date, the
+// status and the days to a line added after the reply, so the check must see it.
+describe('the answer check reads the line that is added after the reply', () => {
+  const run = async (confident: boolean) => {
+    const checks: string[] = [];
+    const llm = { available: true, async jsonChain(o: any) {
+      const usage = { model: 'm', promptTokens: 1, completionTokens: 1, costUsd: 0 };
+      if (o.system.startsWith(ANSWER_CHECK_MARKER)) { checks.push(o.user); return { ok: true, value: o.validate({ unanswered: [] }), usage }; }
+      return { ok: true, usage, value: o.validate({ customerAsks: ['When will it arrive?'], bodyText: 'Your order is on its way to you.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false }) };
+    } } as any;
+    const agent = { category: 'order-status', displayName: 'X', description: '', department: 'support', commercial: false,
+      async ground() { return { confident, facts: '', quotesFigure: false }; }, promptFragment: () => 'F', deterministicAppendix: () => 'Order #1: expected between 9 and 15 December.' } as any;
+    await draftReply(llm, { async logLlmUsage() {} } as any, { inbox: { ...DEFAULT_INBOX }, llm: {} } as any,
+      { agent, grounding: await agent.ground(), subject: '', conversation: 'hi', latestMessage: 'When will it arrive?', customerName: 'Jo' });
+    return checks;
+  };
+  it('includes it when it will be sent, and leaves it out when it will not', async () => {
+    expect((await run(true))[0]).toContain('expected between 9 and 15 December');
+    expect((await run(false))[0]).not.toContain('expected between 9 and 15 December');
+  });
+});
+
 describe('programmeLevel: when a reply may mention the affiliate programme', () => {
   const level = (role: ThreadReading['senderRole'], openAsks: string[], openText: string, introduced = false) =>
     programmeLevel({ reading: reading({ senderRole: role, openAsks }), openText, introduced });
@@ -75,6 +115,28 @@ describe('programmeLevel: when a reply may mention the affiliate programme', () 
     const refusal = "I'd like to clarify that I'm not looking for an affiliate or\ncommission-based partnership. My approach is project-based. Would you direct my enquiry to the right team?";
     expect(refusesProgramme(refusal)).toBe(true);
     expect(level('marketer', ['Would you be open to project-based growth services?'], refusal)).toBe('none');
+  });
+  // Review 2026-12-31.
+  it('a percentage is a rate only when it is one: growth promises, discounts and statistics are not', () => {
+    expect(level('marketer', ['Would you like to increase your sales by 30%?'], 'Would you like to increase your sales by 30%?')).toBe('link');
+    for (const q of ['Is the 10% code still valid?', 'Do you offer 10% off?', 'Did you know 80% of shoppers leave without buying?', 'Can we get you 30% more traffic?']) {
+      expect(asksAboutProgramme(q), q).toBe(false);
+      expect(programmeLevel({ reading: null, openText: q, introduced: false }), q).toBe('none');
+    }
+    for (const q of ['Would 3% be fair?', 'If I help hit 300 orders, can I get 2%?', 'Would you consider a 3% commission?', 'What if I work for 3%?']) expect(asksAboutProgramme(q), q).toBe(true);
+  });
+  it('a direct question about commission is answered even beside words that look like a refusal', () => {
+    const veteran = "I've worked with more than 20 affiliate programmes. What commission do you pay?";
+    expect(refusesProgramme(veteran)).toBe(false);
+    expect(level('creator', ['What commission do you pay?'], veteran)).toBe('full');
+    expect(refusesProgramme('Do you offer any other type of collaboration?')).toBe(false);
+    expect(level('unknown', ['Do you offer any other type of collaboration?'], 'Do you offer any other type of collaboration?')).toBe('full');
+    expect(level('unknown', [], 'I am not looking for affiliate work. What commission would you pay a consultant?')).toBe('full');
+    // Still refusals.
+    expect(refusesProgramme('I want more than an affiliate deal.')).toBe(true);
+    expect(refusesProgramme('I had a different kind of partnership in mind.')).toBe(true);
+    // The reader's paraphrase alone does not undo a refusal in their own words.
+    expect(level('marketer', ['Are you open to a non-commission arrangement?'], "I'm not looking for an affiliate or commission-based partnership.")).toBe('none');
   });
   it('a greeting or an ordinary customer question never gets it', () => {
     expect(level('unknown', [], 'Merry Christmas! We hope to build a great partnership with you in the coming year!')).toBe('none');
@@ -322,12 +384,27 @@ describe('composeDraftForThread on the audited threads', () => {
     const m2 = model(reading({ senderRole: 'customer', offered: '' }), ['Yes, we are open and taking orders on the website today.']);
     await compose(a.s, a.tid, m2.fetchImpl, { force: true });
     expect(m2.systems.at(-1)).toMatch(/at most 110 words/);
+    // The limit follows what the reply may say, not the role the reader guessed (review 2026-12-31).
+    const m3 = model(reading({ senderRole: 'unknown', openAsks: ['Are you open to a partnership?'], offered: '' }), ['Yes, our affiliate programme is open to anyone.']);
+    await compose(a.s, a.tid, m3.fetchImpl, { force: true });
+    expect(m3.systems[0]).toMatch(/at most 80 words/);
   });
 });
 
 describe('a greeting that asks and offers nothing gets no draft', () => {
   const greeting = reading({ senderRole: 'unknown', offered: '', replyNeeded: false });
   const text = 'Merry Christmas! We hope to build a great partnership with you in the coming year!';
+  it('the reader is told that a first message of holiday wishes needs no reply, and a bare hello does', async () => {
+    const { s, tid } = await seed([text]);
+    let sys = '';
+    const inner = model(greeting, ['x']).fetchImpl;
+    await compose(s, tid, (async (u: string, i: RequestInit) => {
+      const c = String(i?.body ?? ''); if (c.includes(THREAD_READER_MARKER)) sys = JSON.parse(c).messages[0].content;
+      return inner(u, i);
+    }) as unknown as typeof fetch);
+    expect(sys).toMatch(/only seasonal or holiday wishes/i);
+    expect(sys).toMatch(/a bare hello[^.;]*true/i);
+  });
   it('waits instead of pitching, and Draft anyway still drafts', async () => {
     const { s, tid } = await seed([text]);
     expect(await compose(s, tid, model(greeting, ['x']).fetchImpl)).toEqual({ noReply: true });

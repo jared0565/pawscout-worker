@@ -377,8 +377,10 @@ describe('drafter grounded in the thread reading', () => {
       agent: stubAgent(false), grounding: GROUNDING, subject: 's',
       conversation: 'Customer: Do you ship to Germany?', latestMessage: 'Do you ship to Germany?', reading,
     } as any);
-    expect(systems.length).toBeGreaterThanOrEqual(2);
-    expect(systems[1]).toContain('THREAD READING');
+    // The answer check (2026-12-31) reads each draft in between; only the drafter's own calls count.
+    const drafting = systems.filter((x) => !x.startsWith('ANSWER CHECK.'));
+    expect(drafting.length).toBeGreaterThanOrEqual(2);
+    expect(drafting[1]).toContain('THREAD READING');
   });
 });
 

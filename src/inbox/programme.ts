@@ -10,15 +10,13 @@
 import type { ProgrammeLevel } from './draft-quality';
 import type { Grounding } from './agents/types';
 import type { ThreadReading } from './thread-read';
-import { PARTNERSHIP_STANCE, detectPartnershipAsk, detectServicePitch, detectVolumePitch, refusesProgramme } from './partnership';
+import { PARTNERSHIP_STANCE, asksForRate, detectPartnershipAsk, detectServicePitch, detectVolumePitch, refusesProgramme } from './partnership';
 
-// "Would 3% be fair?", "can I get 2%?": a rate in a question from someone who is
-// not a customer (a customer's percentage is a discount).
-const RATE = /\b\d{1,2}(?:\.\d+)?\s*(?:%|per\s?cent\b)/i;
-
-/** The text asks about partnering, collaborating, promoting us or commission. */
+/** The text asks about partnering, collaborating, promoting us or commission. A
+ * customer's percentage is a discount, so it never counts as a rate. */
 export function asksAboutProgramme(text: string, customer = false): boolean {
-  return detectPartnershipAsk(text) || (!customer && RATE.test(text));
+  return detectPartnershipAsk(text) || (!customer && asksForRate(text))
+    || /\bcommissions?\b/i.test(text) || /\b(?:type|kind|form|sort)s?\s+of\s+(?:partnership|collaboration)\b/i.test(text);
 }
 
 function questionsIn(text: string): string[] {
@@ -40,7 +38,11 @@ export function programmeLevel(opts: {
   affiliateLane?: boolean;
 }): ProgrammeLevel {
   const { reading, openText, introduced } = opts;
-  if (refusesProgramme(openText)) return 'none';
+  // A refusal ends it, unless they ask our commission in their own words. The
+  // reader's paraphrase does not count: it repeats the word from the refusal.
+  if (refusesProgramme(openText)) {
+    return questionsIn(openText).some((q) => !refusesProgramme(q) && (/\bcommissions?\b/i.test(q) || asksForRate(q))) ? 'full' : 'none';
+  }
   const role = reading?.senderRole;
   const customer = role === 'customer';
   // The reader lists the open questions; the text's own question sentences are
