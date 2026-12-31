@@ -109,7 +109,10 @@ describe('stripAnswerSubstance', () => {
 });
 
 describe('recallAnswers', () => {
-  const seed = async (s: TenantStore, qhash: string, category: string, question: string, answer: string, at = '2026-07-01T00:00:00.000Z') => {
+  // recallAnswers reads the real clock and drops answers older than 180 days,
+  // so a fresh answer is dated from today: a fixed date goes stale by itself.
+  const YESTERDAY = new Date(Date.now() - 86400_000).toISOString();
+  const seed = async (s: TenantStore, qhash: string, category: string, question: string, answer: string, at = YESTERDAY) => {
     const norm = normalizeQuestion(question).join(' ');
     await s.upsertAnswerMemory({ qhash, category, questionText: question, questionNorm: norm, answerText: answer, threadId: 't-' + qhash, at });
   };
