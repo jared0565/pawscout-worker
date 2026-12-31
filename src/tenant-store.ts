@@ -1321,6 +1321,19 @@ export class TenantStore {
     return (r.meta.changes ?? 0) > 0;
   }
 
+  /** Writes a declining row's reasons, once Shopify has shown its refund as
+   *  pending. The row stays 'declining'. Only the caller that holds it can. */
+  async markRefundPending(shopifyOrderId: string, claim: string, holdReasons: string[], nowIso: string): Promise<boolean> {
+    const r = await this.db
+      .prepare(
+        `UPDATE orders SET hold_reasons = ?4, updated_at = ?5
+         WHERE shop = ?1 AND shopify_order_id = ?2 AND status = 'declining' AND claimed_until = ?3`
+      )
+      .bind(this.shop, shopifyOrderId, claim, JSON.stringify(holdReasons), nowIso)
+      .run();
+    return (r.meta.changes ?? 0) > 0;
+  }
+
   /** Ends a decline: the row leaves 'declining' for `to`, with these reasons
    *  and no claim. Only the caller that still holds the row can. */
   async endDecline(shopifyOrderId: string, claim: string, to: 'declined' | 'held' | 'cancelled', holdReasons: string[], nowIso: string): Promise<boolean> {
@@ -1344,13 +1357,17 @@ export class TenantStore {
     return !!row;
   }
 
-  /** This shop's rows that are being cancelled and refunded, oldest first
-   *  (created_at, then order id), for the run that finishes what a press began. */
+  /** This shop's rows that are being cancelled and refunded, for the run
+   *  that finishes what a press began. The run takes only so many, and an order
+   *  whose refund is pending stays here for days, so: an order whose cancel has
+   *  not been sent comes first, then the one worked on longest ago (a claim is
+   *  left on the row when a step ends in a wait), then the oldest (created_at,
+   *  then order id). */
   async listDecliningOrders(limit = 20): Promise<OrderRow[]> {
     const rs = await this.db
       .prepare(
         `SELECT * FROM orders WHERE shop = ?1 AND status = 'declining'
-         ORDER BY created_at ASC, shopify_order_id ASC LIMIT ?2`
+         ORDER BY (cancel_sent_at IS NOT NULL) ASC, COALESCE(claimed_until, '') ASC, created_at ASC, shopify_order_id ASC LIMIT ?2`
       )
       .bind(this.shop, Math.min(Math.max(Math.trunc(limit) || 1, 1), 50))
       .all<OrderRow>();

@@ -162,6 +162,30 @@ describe('one actor at a time on an order', () => {
     expect(await new TenantStore(env.DB, 'other.myshopify.com').listDecliningOrders()).toEqual([]);
   });
 
+  // The run takes a limited number of these. An order whose refund is pending
+  // stays declining for days, so it must not keep a newer order, whose cancel
+  // has not been sent yet, out of the run; nor may the same few pending orders
+  // be read every time while others are never read.
+  it('listDecliningOrders puts a cancel not sent yet first, then the one worked on longest ago', async () => {
+    for (const id of ['P1', 'P2', 'P3']) { await seed(id, 'held'); await store.beginDecline(id, ['held'], at(0)); }
+    for (const [id, until] of [['P1', at(9)], ['P2', at(5)]] as const) {
+      expect(await store.claimDecline(id, at(0), until)).toBe(true);
+      expect(await store.markCancelSent(id, until, at(1))).toBe(true);
+    }
+    expect((await store.listDecliningOrders()).map((o) => o.shopify_order_id)).toEqual(['P3', 'P2', 'P1']);
+    expect((await store.listDecliningOrders(1)).map((o) => o.shopify_order_id)).toEqual(['P3']);
+  });
+
+  it('markRefundPending writes the reasons only for the caller that holds a declining row', async () => {
+    await seed('R1', 'held'); await store.beginDecline('R1', ['held'], at(0));
+    expect(await store.claimDecline('R1', at(0), at(2))).toBe(true);
+    expect(await store.markRefundPending('R1', at(3), ['refund-pending'], at(1))).toBe(false);
+    expect((await store.getOrder('R1'))!.hold_reasons).toBe('[]');
+    expect(await store.markRefundPending('R1', at(2), ['refund-pending'], at(1))).toBe(true);
+    const row = (await store.getOrder('R1'))!;
+    expect([row.status, row.hold_reasons, row.claimed_until]).toEqual(['declining', '["refund-pending"]', at(2)]);
+  });
+
   // The combined button is offered only once a cancel and refund has worked
   // on this shop (my call 16): this is the one read that says so.
   it('hasDeclinedOrder is true only once an order of this shop is declined', async () => {

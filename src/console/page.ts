@@ -995,6 +995,9 @@ function ordersAwaitingOwnerPayment(orders){
 // whose supplier order CJ shows as gone says so, as that is why it has no
 // Delete at CJ button.
 function orderStatusLabel(o){
+  // Shopify shows it cancelled and its refund as pending, which can take days
+  // (REFUND_PENDING in src/order-decline.ts).
+  if(o.status==='declining'&&(o.holds||[]).indexOf('refund-pending')!==-1) return 'cancelled, refund on its way';
   if(o.status==='declining') return 'being cancelled and refunded';
   if(o.status==='declined') return 'declined: cancelled and refunded in full';
   if(o.status==='cancelled'&&o.cjGone) return 'cancelled · supplier order removed at CJ';

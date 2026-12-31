@@ -172,6 +172,9 @@ describe('consolePage', () => {
     // click, the answer shown is the server's own sentence, and an order that
     // is being cancelled, or was, reads so in the list and gets no Invoice button.
     expect(statusLabel({ id: 'D1', status: 'declining' })).toBe('being cancelled and refunded');
+    // Cancelled in Shopify with the refund still pending, which can take days.
+    expect(statusLabel({ id: 'D1', status: 'declining', holds: ['refund-pending'] })).toBe('cancelled, refund on its way');
+    expect(statusLabel({ id: 'D1', status: 'declining', holds: ['on-hold'] })).toBe('being cancelled and refunded');
     expect(statusLabel({ id: 'D2', status: 'declined' })).toBe('declined: cancelled and refunded in full');
     for (const a of ['cancel-refund', 'cj-delete-cancel-refund']) expect(scripts).toContain("'" + a + "':'");
     expect(scripts).toContain('PawScout asks CJ first and does nothing if CJ holds an order for it.');

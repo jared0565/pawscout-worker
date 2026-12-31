@@ -18,6 +18,7 @@ export const ORDER_CANCEL_STATE_QUERY = `query pawscoutOrderCancelState($id: ID!
     netPaymentSet { shopMoney { amount currencyCode } }
     totalReceivedSet { shopMoney { amount } }
     totalRefundedSet { shopMoney { amount } }
+    transactions(first: 50) { kind status amountSet { shopMoney { amount } } }
   }
 }`;
 
@@ -33,6 +34,8 @@ export const ORDER_CANCEL_MUTATION = `mutation pawscoutOrderCancel($orderId: ID!
 export interface CancelState {
   exists: boolean; cancelledAt: string | null; financialStatus: string | null; fulfillmentStatus: string | null;
   currency: string | null; netPaid: number; received: number; refunded: number;
+  refundPending: number;    // what Shopify shows as refunds still on their way
+  refundFailed: boolean;    // a refund that Shopify shows as failed
 }
 export type CancelStateRead = { ok: true; state: CancelState } | { ok: false; error: string };
 export type CancelSend =
@@ -54,6 +57,26 @@ function setAmount(order: Rec, field: string): number {
   return n;
 }
 
+/** The refunds that are not settled, from the order's transactions. While a
+ *  refund is pending Shopify goes on reading the order PAID with the full net
+ *  payment, so this is the only place it shows. A list, or a line in it, that
+ *  cannot be read is no pending refund seen, never a failed read: the money
+ *  sets above still say whether the order is refunded in full. Test
+ *  transactions count, so a test order takes the same path as a real one. */
+function openRefunds(order: Rec): { refundPending: number; refundFailed: boolean } {
+  let pence = 0;
+  let refundFailed = false;
+  for (const raw of Array.isArray(order.transactions) ? order.transactions : []) {
+    const t = rec(raw);
+    if (!t || t.kind !== 'REFUND') continue;
+    if (t.status === 'FAILURE' || t.status === 'ERROR') refundFailed = true;
+    if (t.status !== 'PENDING') continue;
+    const amount = Number(rec(rec(t.amountSet)?.shopMoney)?.amount);
+    if (Number.isFinite(amount) && amount > 0) pence += Math.round(amount * 100);
+  }
+  return { refundPending: pence / 100, refundFailed };
+}
+
 /** Never throws. `exists` false: Shopify answered that it has no such order.
  *  ok false: could not tell (the call failed, or the answer could not be read). */
 export async function readCancelState(admin: AdminGraphql, shopifyOrderId: string): Promise<CancelStateRead> {
@@ -62,7 +85,7 @@ export async function readCancelState(admin: AdminGraphql, shopifyOrderId: strin
     // Only an explicit null says the order is gone. An answer with no `order`
     // in it at all says nothing, and is "could not tell".
     if (data.order === null) {
-      return { ok: true, state: { exists: false, cancelledAt: null, financialStatus: null, fulfillmentStatus: null, currency: null, netPaid: 0, received: 0, refunded: 0 } };
+      return { ok: true, state: { exists: false, cancelledAt: null, financialStatus: null, fulfillmentStatus: null, currency: null, netPaid: 0, received: 0, refunded: 0, refundPending: 0, refundFailed: false } };
     }
     const order = rec(data.order);
     if (!order) throw new Error('the answer holds no order');
@@ -76,7 +99,8 @@ export async function readCancelState(admin: AdminGraphql, shopifyOrderId: strin
         currency: strOrNull(rec(rec(order.netPaymentSet)?.shopMoney)?.currencyCode),
         netPaid: setAmount(order, 'netPaymentSet'),
         received: setAmount(order, 'totalReceivedSet'),
-        refunded: setAmount(order, 'totalRefundedSet')
+        refunded: setAmount(order, 'totalRefundedSet'),
+        ...openRefunds(order)
       }
     };
   } catch (e) {

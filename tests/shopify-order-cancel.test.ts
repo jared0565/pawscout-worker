@@ -16,7 +16,33 @@ const order = (o: Record<string, unknown>) => ({ order: {
 describe('readCancelState', () => {
   it('reads an open, paid order', async () => {
     expect(await readCancelState(async () => order({}), '123')).toEqual({ ok: true, state: {
-      exists: true, cancelledAt: null, financialStatus: 'PAID', fulfillmentStatus: 'UNFULFILLED', currency: 'GBP', netPaid: 24.99, received: 24.99, refunded: 0 } });
+      exists: true, cancelledAt: null, financialStatus: 'PAID', fulfillmentStatus: 'UNFULFILLED', currency: 'GBP', netPaid: 24.99, received: 24.99, refunded: 0, refundPending: 0, refundFailed: false } });
+  });
+  // Seen on the rehearsal order #1005 (2026-12-30): while its refund is
+  // pending Shopify still reads the order PAID with the full net payment, so
+  // only the refund's own transaction says that the money is on its way.
+  const tx = (kind: string, status: string, amount: unknown = '24.99') => ({ kind, status, amountSet: { shopMoney: { amount } } });
+  const refundOf = async (transactions: unknown) => {
+    const r = await readCancelState(async () => order({ transactions }), '1');
+    return r.ok ? [r.state.refundPending, r.state.refundFailed] : r.error;
+  };
+  it('asks Shopify for the transactions, where a pending refund shows', () => {
+    expect(ORDER_CANCEL_STATE_QUERY).toContain('transactions(first: 50) { kind status amountSet { shopMoney { amount } } }');
+  });
+  it('adds up the refunds that are pending, and only those', async () => {
+    expect(await refundOf([tx('SALE', 'SUCCESS'), tx('REFUND', 'PENDING')])).toEqual([24.99, false]);
+    expect(await refundOf([tx('REFUND', 'PENDING', '0.10'), tx('REFUND', 'PENDING', '0.20')])).toEqual([0.3, false]);
+    expect(await refundOf([tx('SALE', 'PENDING'), tx('REFUND', 'SUCCESS')])).toEqual([0, false]);
+  });
+  it('says when a refund failed', async () => {
+    expect(await refundOf([tx('REFUND', 'FAILURE')])).toEqual([0, true]);
+    expect(await refundOf([tx('REFUND', 'ERROR')])).toEqual([0, true]);
+    expect(await refundOf([tx('SALE', 'FAILURE'), tx('SALE', 'SUCCESS')])).toEqual([0, false]);
+  });
+  // The other fields still say whether the order is refunded in full, so a
+  // list that cannot be read must not hide that behind "could not tell".
+  it('a transactions list that is missing or cannot be read is no pending refund seen, not a failed read', async () => {
+    for (const bad of [undefined, null, 'x', [null, 7, {}], [tx('REFUND', 'PENDING', 'abc')]]) expect(await refundOf(bad)).toEqual([0, false]);
   });
   it('asks for the order by its Shopify id', async () => {
     const seen: unknown[] = [];
@@ -42,7 +68,7 @@ describe('readCancelState', () => {
 
 describe('refundedInFull', () => {
   it('refunded in full needs the cancel date and a net payment of nothing', () => {
-    const s = { exists: true, cancelledAt: '2026-12-20T10:00:05Z', financialStatus: 'REFUNDED', fulfillmentStatus: 'UNFULFILLED', currency: 'GBP', netPaid: 0, received: 24.99, refunded: 24.99 };
+    const s = { exists: true, cancelledAt: '2026-12-20T10:00:05Z', financialStatus: 'REFUNDED', fulfillmentStatus: 'UNFULFILLED', currency: 'GBP', netPaid: 0, received: 24.99, refunded: 24.99, refundPending: 0, refundFailed: false };
     expect(refundedInFull(s)).toBe(true);
     expect(refundedInFull({ ...s, netPaid: 0.01 })).toBe(false);
     expect(refundedInFull({ ...s, cancelledAt: null })).toBe(false);
