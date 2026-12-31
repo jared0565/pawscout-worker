@@ -225,29 +225,26 @@ const RATE_BEFORE_RE = /\b(?:commission|compensation|cut|rate|rev(?:enue)?\s*sha
 const NOT_A_RATE_AFTER_RE = /^\s*(?:(?:\w+\s+)?(?:off|discounts?|codes?|coupons?|vouchers?|cashback)|more|higher|better|extra|increase|growth|uplift|boost|lift|of\s+(?:\w+\s+){0,2}(?:shoppers?|visitors?|customers?|people|stores?|buyers?|traffic|users?))\b/;
 // "can I get 2%?", "what if I work for 3%?"
 const RATE_WANTED_RE = /\b(?:get|earn|take|receive|have|consider|want|need|do|for)\s+(?:(?:a|an|just|only|about|around|at|least)\s+){0,2}$/;
-/** They ask for a percentage for themselves. */
-export function asksForRate(text: string): boolean {
-  const t = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-  return [...t.matchAll(RATE_PCT_RE)].some((m) => {
-    const at = m.index ?? 0;
-    const before = t.slice(Math.max(0, at - 40), at);
-    const after = t.slice(at + m[0].length, at + m[0].length + 60);
-    return !NOT_A_RATE_AFTER_RE.test(after)
-      && (RATE_AFTER_RE.test(after) || RATE_ASKED_RE.test(after) || RATE_BEFORE_RE.test(before) || RATE_WANTED_RE.test(before));
-  });
-}
-
-/** Every percentage the sender names as a rate for themselves. */
+/** Every percentage the sender names as a rate for themselves. The prompt, the
+ * templates and the counter-offer all read this one list (pull request 44 review:
+ * "can I get 3%?" was a rate for one and not for the other). */
 function namedRates(text: string): number[] {
   const rates: number[] = [];
   const t = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   for (const m of t.matchAll(RATE_PCT_RE)) {
     const at = m.index ?? 0;
     const before = t.slice(Math.max(0, at - 40), at);
-    const after = t.slice(at + m[0].length, at + m[0].length + 60);
-    if (RATE_AFTER_RE.test(after) || RATE_ASKED_RE.test(after) || RATE_BEFORE_RE.test(before)) rates.push(Number(m[1]));
+    const after = t.slice(at + m[0].length, at + m[0].length + 100);
+    if (NOT_A_RATE_AFTER_RE.test(after)) continue;
+    // A plain verb ("get", "for") makes it a rate only in a question.
+    const wanted = RATE_WANTED_RE.test(before) && /^[^.!?\n]*\?/.test(after);
+    if (wanted || RATE_AFTER_RE.test(after) || RATE_ASKED_RE.test(after) || RATE_BEFORE_RE.test(before)) rates.push(Number(m[1]));
   }
   return rates;
+}
+/** They ask for a percentage for themselves. */
+export function asksForRate(text: string): boolean {
+  return namedRates(text).length > 0;
 }
 export function detectRateAboveStandard(text: string): boolean {
   return namedRates(text).some((r) => r > STANDARD_COMMISSION_PCT);

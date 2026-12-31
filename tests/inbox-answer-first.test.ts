@@ -22,7 +22,7 @@ import { OFF_NICHE_SUPPLIER_PROMPT, SUPPLIER_PROMPT } from '../src/inbox/agents/
 import { otherAgent } from '../src/inbox/agents/other';
 import {
   AFFILIATE_APPLY_URL, PARTNERSHIP_STANCE, STANDARD_COMMISSION_PCT, TIER_MAX_PCT, TIER_REVIEW_ORDERS,
-  buildServiceProveFirst, buildSignupInvite, buildSecondTouch, detectRateAboveStandard, refusesProgramme,
+  buildServiceProveFirst, buildSignupInvite, buildSecondTouch, detectRateAboveStandard, asksCommission, refusesProgramme,
 } from '../src/inbox/partnership';
 import { draftReply } from '../src/inbox/draft';
 import { DEFAULT_INBOX } from '../src/inbox/types';
@@ -294,6 +294,17 @@ describe('detectRateAboveStandard: "Would 3% be fair?"', () => {
     expect(detectRateAboveStandard('Is 4% okay for you?')).toBe(true);
     expect(detectRateAboveStandard('Would 5% work for you?')).toBe(true);
   });
+  // Pull request 44 review: the template and the prompt must agree on what a rate is.
+  it('"can I get 3%?" is a rate for the template too, and a wanted discount is not', () => {
+    const ask = 'We offer growth services. If I help hit 300 orders, can I get 3%?';
+    expect(detectRateAboveStandard(ask)).toBe(true);
+    expect(asksCommission(ask)).toBe(true);
+    expect(asksCommission('If I help hit 300 orders, can I get 2%?')).toBe(true);
+    for (const t of ['Can I get 10% off?', 'Do you have a 20% discount code?', 'We have 30% growth on average.', 'Can we get you 30% more traffic?']) {
+      expect(asksCommission(t), t).toBe(false);
+      expect(detectRateAboveStandard(t), t).toBe(false);
+    }
+  });
   it('our own rate is not, and neither is a growth promise', () => {
     expect(detectRateAboveStandard('Would 2% be fair?')).toBe(false);
     expect(detectRateAboveStandard('A 30% fair trade blend')).toBe(false);
@@ -374,6 +385,23 @@ describe('composeDraftForThread on the audited threads', () => {
     const m = model(reading({ senderRole: 'customer', openAsks: ['Do the beds come in blue?'], offered: '' }), ['Our beds are soft, washable and made for dogs and cats of every size.'], [[1]]);
     await compose(s, tid, m.fetchImpl);
     expect((await s.getPendingDraft(tid))!.hold_reasons).toContain('question_unanswered');
+  });
+
+  // Pull request 44 review: the answer sat in a sentence the clean-up removes.
+  it('an answer lost in the clean-up still holds the draft', async () => {
+    const ask = 'Which platform is your store on?';
+    const { s, tid } = await seed(['Is this Active Paw?', `Thank you. ${ask}`], PROGRAMME_PARA);
+    const m = model(reading({ senderRole: 'unknown', offered: '', openAsks: [ask] }), ['Thank you for coming back to us today. Our affiliate programme runs on Shopify, as the whole store does.']);
+    const f = (async (u: string, i: RequestInit) => {
+      const msgs = String(u).includes('openrouter') ? JSON.parse(String(i.body)).messages : [];
+      if (!msgs[0]?.content?.startsWith(ANSWER_CHECK_MARKER)) return m.fetchImpl(u, i);
+      const unanswered = JSON.parse(msgs[1].content).reply.includes('Shopify') ? [] : [1];
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ unanswered }) } }], usage: { cost: 0 } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    await compose(s, tid, f);
+    const d = (await s.getPendingDraft(tid))!;
+    expect(d.body_text).not.toMatch(/affiliate|Shopify/);
+    expect(d.hold_reasons).toContain('question_unanswered');
   });
 
   it('tells the model the length limit before the first draft: shorter for a seller than for a customer', async () => {

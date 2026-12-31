@@ -543,10 +543,11 @@ export async function draftReply(
   const appendix = grounding.confident ? agent.deterministicAppendix(grounding) : null;
   const checked = new Map<string, string[]>();
   const openAfter = async (body: string): Promise<string[]> => {
-    const known = checked.get(body);
+    const key = body.split(/\s+/).filter(Boolean).join(' ');
+    const known = checked.get(key);
     if (known) return known;
     const open = await unansweredAsks(llm, store, cfg, asks, appendix ? `${body}\n\n${appendix}` : body);
-    checked.set(body, open);
+    checked.set(key, open);
     return open;
   };
   const refined = await refineUntilClean(
@@ -568,6 +569,8 @@ export async function draftReply(
   if (fileOwed.missing || fileOwed.refused) body = appendFileAsks(body, fileOwed);
   body = paragraphize(collapseRepeatedThanks(body));
 
-  const unanswered = await openAfter(refined.bodyText);
+  // The text that will be sent, not the draft before the clean-up: an answer the
+  // clean-up removed is an open question, and one a file sentence added is not.
+  const unanswered = await openAfter(body);
   return { ...refined, unanswered, bodyText: applySalutation(body, input.customerName, input.customerEmail) };
 }
