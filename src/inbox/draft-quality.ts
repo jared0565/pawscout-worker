@@ -12,6 +12,7 @@
 // modes the owner actually edits out: a reply with NO substance (only courtesy +
 // sign-off), an over-long reply, or a missing direct answer when one is owed.
 
+import { AFFILIATE_APPLY_URL } from './affiliate-link';
 import { repeatsPriorOutbound, repeatsPriorParagraph } from './repeat';
 import type { SupplierFacts } from './supplier-register';
 import type { AttachmentRow, MessageRow } from './types';
@@ -180,6 +181,17 @@ const COMMISSION_RE = /\b\d{1,2}(?:\.\d+)?\s*%[^.!?\n]*\b(?:goods value|commissi
 export function mentionsProgramme(text: string): boolean { return PROGRAMME_RE.test(text); }
 /** The reply gives our commission in figures. */
 export function statesCommission(text: string): boolean { return COMMISSION_RE.test(text); }
+
+/** The reply introduces the programme on this thread but gives no link (owner
+ * rule 2026-08-14: an introduction always carries it). */
+function owesProgrammeLink(text: string, level: ProgrammeLevel | undefined, prior: ReadonlyArray<string | null> | undefined): boolean {
+  return (level === 'full' || level === 'link') && mentionsProgramme(text) && !text.includes(AFFILIATE_APPLY_URL)
+    && !(prior ?? []).some((b) => b?.includes(AFFILIATE_APPLY_URL));
+}
+/** Backstop: the link as its own closing line when the revisions left it out. */
+export function ensureProgrammeLink(bodyText: string, level: ProgrammeLevel | undefined, prior: ReadonlyArray<string | null> | undefined): string {
+  return owesProgrammeLink(bodyText, level, prior) ? `${bodyText.trimEnd()}\n\nYou can apply here: ${AFFILIATE_APPLY_URL}` : bodyText;
+}
 
 /** Deterministic backstop after the revisions: the sentences the level does not
  * allow come out. A reply that would be left with no answer is returned as it
@@ -581,6 +593,9 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
     issues.push('Remove every mention of the affiliate programme, its link, a partner code and commission: they did not ask about it, or we have already told them. Answer what they wrote instead; for something they offer to sell us, one friendly sentence saying it is not something we need at the moment is enough.');
   } else if (ctx.programme === 'link' && statesCommission(bodyText)) {
     issues.push('Remove the commission figures: they did not ask about commission. Keep the answer to what they offered, and at most one sentence with the affiliate link.');
+  }
+  if (owesProgrammeLink(bodyText, ctx.programme, ctx.priorOutbound)) {
+    issues.push(`This reply introduces the affiliate programme without the link. Add it once: ${AFFILIATE_APPLY_URL}`);
   }
   if (ctx.customerText && volunteersTradeDecline(bodyText, ctx.customerText)) {
     issues.push("The customer did not ask for wholesale or trade terms, a bulk discount or a reseller arrangement; they want to buy. Remove every mention of wholesale, trade terms, resellers and what we are 'focused on', and do not decline anything. Answer what they asked, say they are welcome to order any quantity through the website, and that the delivery cost depends on their destination and what is in the basket and is shown at checkout before payment.");

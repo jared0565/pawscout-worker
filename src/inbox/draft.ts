@@ -6,7 +6,7 @@ import type { AttachmentRow, DraftResult, MessageRow } from './types';
 import { FILE_SKIP_LABELS, FILES_PROMPT_SENTENCE } from './attachments';
 import { SHARED_SCAFFOLDING, STORE_FACTS, COMMERCIAL_GUARDRAILS, OUTPUT_CONTRACT } from './agents/scaffolding';
 import type { CategoryAgent, Grounding } from './agents/types';
-import { refineUntilClean, asksDoYouDeliver, supplierAsksOwed, appendSupplierAsks, stripUnowedSupplierAsks, fileAsksOwed, appendFileAsks, collapseRepeatedThanks, sentenceSpans, stripProgramme, type DraftQualityContext, type FileContext, type ProgrammeLevel } from './draft-quality';
+import { refineUntilClean, asksDoYouDeliver, supplierAsksOwed, appendSupplierAsks, stripUnowedSupplierAsks, fileAsksOwed, appendFileAsks, collapseRepeatedThanks, sentenceSpans, stripProgramme, ensureProgrammeLink, type DraftQualityContext, type FileContext, type ProgrammeLevel } from './draft-quality';
 import { unansweredAsks } from './answer-check';
 import { stripQuotedReply } from './quote';
 import { eventFacts } from './event-facts';
@@ -547,7 +547,7 @@ export async function draftReply(
     result.value,
     (prev, issues) => reviseDraft(llm, store, chain, agent, grounding, guidance, latest, baseUser, prev.bodyText, issues, shippingFact, eventFact, input.recall, input.reading, maxWords),
     qctx, 2,
-    async (c) => (await openAfter(c.bodyText)).map((q) => `The reply does not answer this: "${q}". Answer it directly in the first sentence, even if the answer is "not at the moment" or that we cannot say.`)
+    async (c) => (await openAfter(c.bodyText)).map((q) => `The reply does not answer this: "${q}". Answer it directly in the first sentence, in plain words: the fact if you were given it, "not at the moment" if they are offering us something, or that we cannot say.`)
   );
   // A sign-off the model added anyway comes off first, or the questions would sit
   // under it where the footer's own strip can no longer see it.
@@ -556,7 +556,7 @@ export async function draftReply(
   // arrived, or arrived and refused, that the revisions still left out), then
   // one thank-you at the top, short paragraphs, and the greeting last.
   let body = stripTrailingSignoff(refined.bodyText);
-  if (input.programme) body = stripProgramme(body, input.programme);
+  if (input.programme) body = ensureProgrammeLink(stripProgramme(body, input.programme), input.programme, input.priorOutbound);
   if (supplierOwes) body = stripUnowedSupplierAsks(appendSupplierAsks(body, supplierOwes), supplierOwes);
   const fileOwed = fileAsksOwed(files, latest);
   if (fileOwed.missing || fileOwed.refused) body = appendFileAsks(body, fileOwed);

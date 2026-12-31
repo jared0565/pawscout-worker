@@ -14,11 +14,11 @@ import { THREAD_READER_MARKER, type ThreadReading } from '../src/inbox/thread-re
 import { ANSWER_CHECK_MARKER, unansweredAsks } from '../src/inbox/answer-check';
 import { asksAboutProgramme, programmeLevel, partnershipPolicyFor } from '../src/inbox/programme';
 import {
-  countWords, findDraftIssues, refineUntilClean, mentionsProgramme, statesCommission, stripProgramme,
+  countWords, findDraftIssues, refineUntilClean, mentionsProgramme, statesCommission, stripProgramme, ensureProgrammeLink,
 } from '../src/inbox/draft-quality';
 import { repeatsPriorParagraph } from '../src/inbox/repeat';
 import { SHARED_SCAFFOLDING } from '../src/inbox/agents/scaffolding';
-import { OFF_NICHE_SUPPLIER_PROMPT } from '../src/inbox/agents/supplier';
+import { OFF_NICHE_SUPPLIER_PROMPT, SUPPLIER_PROMPT } from '../src/inbox/agents/supplier';
 import { otherAgent } from '../src/inbox/agents/other';
 import {
   AFFILIATE_APPLY_URL, PARTNERSHIP_STANCE, STANDARD_COMMISSION_PCT, TIER_MAX_PCT, TIER_REVIEW_ORDERS,
@@ -100,6 +100,19 @@ describe('the gate holds a draft to that level', () => {
     expect(findDraftIssues(`${body}\n\n${FIGURES_PARA}`, { programme: 'full' })).toEqual([]);
     expect(findDraftIssues(`${body}\n\n${FIGURES_PARA}`, {})).toEqual([]); // no level known: nothing enforced
   });
+  // Replay 2026-12-31: "Yes, our affiliate programme is open to anyone" went out
+  // with nowhere to apply (owner rule 2026-08-14: an introduction carries the link).
+  it('an introduction without the link is flagged, and the link is added if the revisions miss it', () => {
+    const bare = 'Yes, our affiliate programme is open to anyone, and it is the partnership we offer.';
+    expect(findDraftIssues(bare, { programme: 'full' }).join(' ')).toContain(AFFILIATE_APPLY_URL);
+    expect(ensureProgrammeLink(bare, 'full', [])).toBe(`${bare}\n\nYou can apply here: ${AFFILIATE_APPLY_URL}`);
+    // Already linked, already given earlier on the thread, no mention, or no level: unchanged.
+    expect(ensureProgrammeLink(PROGRAMME_PARA, 'full', [])).toBe(PROGRAMME_PARA);
+    expect(ensureProgrammeLink(bare, 'full', [PROGRAMME_PARA])).toBe(bare);
+    expect(findDraftIssues(bare, { programme: 'full', priorOutbound: [PROGRAMME_PARA] })).toEqual([]);
+    expect(ensureProgrammeLink('Yes, we ship to Germany.', 'full', [])).toBe('Yes, we ship to Germany.');
+    expect(ensureProgrammeLink(bare, undefined, [])).toBe(bare);
+  });
   it('an event discount is not a programme mention', () => {
     const event = 'Yes, the Boxing Day sale is on: 15% off with code BOXING until 31 December.';
     expect(mentionsProgramme(event)).toBe(false);
@@ -145,6 +158,8 @@ describe('the answer check', () => {
     const out = await unansweredAsks(reply({ unanswered: [2] }, seen), store(), cfg, ['Which caps do you source?', 'Would 3% be fair?'], 'We have no need for caps at the moment.');
     expect(out).toEqual(['Would 3% be fair?']);
     expect(seen[0]).toContain(ANSWER_CHECK_MARKER);
+    // Replay 2026-12-31: "may I speak with the owner?" was answered, and sent back.
+    expect(seen[0]).toContain('answers a request to speak to the owner');
   });
   it('fails open: no questions means no call, and an unusable answer finds nothing', async () => {
     const seen: string[] = [];
@@ -174,7 +189,10 @@ describe('prompts', () => {
     expect(at('none')).toMatch(/do not mention the affiliate programme/i);
   });
   it('the privacy reply is not for a seller who asks what we need', () => {
-    expect(SHARED_SCAFFOLDING).toMatch(/SELLING to us[^.]*asks what we need/i);
+    expect(SHARED_SCAFFOLDING).toMatch(/SELLING us a service or goods outside our range[^.]*asks what we need/i);
+    // A supplier of pet goods is never told we have no need for their range.
+    expect(SUPPLIER_PROMPT).toMatch(/nothing specific to request at the moment/i);
+    expect(SUPPLIER_PROMPT).toMatch(/never that we have no need for their range/i);
     expect(OFF_NICHE_SUPPLIER_PROMPT).toMatch(/no need for/i);
     expect(findDraftIssues('We keep our sourcing details private, so we cannot share which cap styles we use.', { supplierLane: true, offNiche: true }).join(' ')).toMatch(/privacy reply/i);
   });
