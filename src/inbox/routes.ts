@@ -6,7 +6,7 @@ import { sendReply } from './send';
 import { composeDraftForThread } from './sweep';
 import { startSupplierBackfill, readBackfillCursor } from './supplier-backfill';
 import { SUPPLIER_STATUSES, supplierFactsFor, type SupplierStatus } from './supplier-register';
-import { buildServiceProveFirst, buildSupplierAck, buildAccessDecline, buildOperationsDecline, buildCollaborationDecline, buildKeepToEmail, buildSignupInvite, detectRateAboveStandard, detectOffPlatformRequest, detectAccessRequest, asksCommission, buildSecondTouch, type TouchTemplate } from './partnership';
+import { buildServiceProveFirst, buildSupplierAck, buildAccessDecline, buildOperationsDecline, buildCollaborationDecline, buildKeepToEmail, buildSignupInvite, detectRateAboveStandard, detectOffPlatformRequest, detectAccessRequest, asksCommission, rateOwed, buildSecondTouch, type TouchTemplate } from './partnership';
 import { outboundBodies, repeatsPriorOutbound, type TouchKind } from './repeat';
 import { renderReplyHtml, openInboundText, greetingName } from './draft';
 import { validateReading, type ThreadReading } from './thread-read';
@@ -318,7 +318,7 @@ export async function applyDraftTemplate(db: D1Database, shop: string, threadId:
   let supplierLinkOnFile = false;
   let supplierDropshipKnown = false;
   if (key === 'signup_invite') body = buildSignupInvite(name, { rateAbove, offPlatform });
-  else if (followup) body = buildSecondTouch('signup_invite', name);
+  else if (followup) body = buildSecondTouch('signup_invite', name, rateOwed(inboundText, outboundBodies(got.messages)));
   else if (key === 'service_prove_first') body = buildServiceProveFirst(name, { rateAbove, commission: asksCommission(inboundText), access: detectAccessRequest(inboundText), offPlatform });
   else if (key === 'operations_decline') body = buildOperationsDecline(name);
   else if (key === 'collaboration_decline') body = buildCollaborationDecline(name);
@@ -346,7 +346,7 @@ export async function applyDraftTemplate(db: D1Database, shop: string, threadId:
   // The follow-up's body IS the second touch, but the first time the picker
   // sends it is not a repeat, so it carries no repeat hold (as before).
   const ladder: Array<{ body: string; touch: TouchKind }> = isFinal || followup ? [{ body, touch: 'first' }]
-    : [{ body, touch: 'first' }, { body: buildSecondTouch(touchKey, name, { supplierDetailsOnFile: supplierLinkOnFile && supplierDropshipKnown }), touch: 'second' }];
+    : [{ body, touch: 'first' }, { body: buildSecondTouch(touchKey, name, { supplierDetailsOnFile: supplierLinkOnFile && supplierDropshipKnown, ...rateOwed(inboundText, prior) }), touch: 'second' }];
   const finalGone = isFinal && await store.hasSentTemplateDraft(threadId, ['collaboration_decline']);
   const touched = finalGone ? undefined : ladder.find((c) => !repeatsPriorOutbound(c.body, prior));
   if (!touched) {

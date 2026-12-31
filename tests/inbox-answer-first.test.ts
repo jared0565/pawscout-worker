@@ -276,6 +276,23 @@ describe('prompts', () => {
   });
 });
 
+// 2026-12-31, live: "Nothing has been decided for the new year yet" went to a
+// seller who asked what we are planning. Nobody had told the drafter that.
+describe('our plans are private, never made up', () => {
+  it('the prompt covers plans, and rules out claiming what is or is not decided', () => {
+    expect(SHARED_SCAFFOLDING).toMatch(/what we are planning/i);
+    expect(SHARED_SCAFFOLDING).toMatch(/never say what has or has not been decided/i);
+  });
+  it('the gate flags a claim about what we have decided, and accepts the private answer', () => {
+    for (const bad of ['Nothing has been decided for the new year yet, so we have no plans to share at the moment.', 'We have not finalised our plans for 2027.', "We haven't decided anything for January yet.", 'We have no plans for the new year yet.']) {
+      expect(findDraftIssues(bad).join(' '), bad).toMatch(/plans/i);
+    }
+    for (const ok of ['We keep our plans private, but thank you for asking.', 'We are not able to share our plans.', 'We are not looking for a redesign at the moment.', 'We have not received your file yet.']) {
+      expect(findDraftIssues(ok).join(' '), ok).not.toMatch(/plans/i);
+    }
+  });
+});
+
 describe('the two long templates are short, and answer what was asked', () => {
   const core = (b: string) => b.replace(/^Hi [^\n]*\n+/, '').replace(/\n+Best Regards,[\s\S]*$/, '');
   it('the service answer is short, leaves the door open and gives no figures unless asked', () => {

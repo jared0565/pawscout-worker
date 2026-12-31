@@ -1,4 +1,4 @@
-import type { AffiliateMode, ScreenFacts, ScreenVerdict, ThreadRow, MessageRow, DraftMeta } from './types';
+import type { AffiliateMode, ScreenFacts, ScreenVerdict, ThreadRow, MessageRow } from './types';
 import { applySalutation, renderReplyHtml, applyFooter, draftReply, buildDraftTranscript, openInboundTexts, greetingName } from './draft';
 import { threadFilesFor } from './attachments';
 import { stripQuotedReply } from './quote';
@@ -905,7 +905,22 @@ ${SIGNOFF_PARTNERSHIPS}`,
 
 const SUPPLIER_SECOND_TOUCH_ASKS = ' If you have not sent it yet, your website or online store link, and whether you offer dropshipping, are welcome too.';
 
-export function buildSecondTouch(key: TouchTemplate, name: string | null, opts: { supplierDetailsOnFile?: boolean } = {}): string {
+/** What a programme reply still owes on commission: they asked, and no reply of
+ * ours on the thread has answered it (2026-12-31). */
+export interface RateOwed { rateAbove?: boolean; commission?: boolean }
+export function rateOwed(theirText: string, prior: ReadonlyArray<string | null>): RateOwed {
+  const said = (re: RegExp) => prior.some((b) => re.test(b ?? ''));
+  const rateAbove = detectRateAboveStandard(theirText) && !said(/do not negotiate commission/i);
+  return { rateAbove, commission: (rateAbove || asksCommission(theirText)) && !said(/% of the goods value/i) };
+}
+
+const THANKS_AGAIN = 'Thanks for coming back to us. ';
+export function buildSecondTouch(key: TouchTemplate, name: string | null, opts: { supplierDetailsOnFile?: boolean } & RateOwed = {}): string {
+  // The shorter programme reminder still answers the rate first when it is owed.
+  if (key === 'signup_invite' || key === 'service_prove_first') {
+    const answer = [opts.rateAbove ? SIGNUP_RATE_PARAGRAPH : '', opts.commission ? COMMISSION_SHORT : ''].filter(Boolean).join(' ');
+    return applySalutation(answer ? SECOND_TOUCH[key].replace(THANKS_AGAIN, `${THANKS_AGAIN}${answer}\n\n`) : SECOND_TOUCH[key], name);
+  }
   // A supplier whose link and dropshipping answer are both on file is not asked again (design 2026-12-02).
   const text = key === 'supplier_ack' && opts.supplierDetailsOnFile
     ? SECOND_TOUCH[key].replace(SUPPLIER_SECOND_TOUCH_ASKS, '')
@@ -1165,7 +1180,7 @@ export async function maybePartnershipDraft(
   async function insertTouched(
     key: TouchTemplate, first: string, touchOpts: { holdReasons?: string[]; model?: string; startAtSecond?: boolean } = {}
   ): Promise<{ draftId: string; touch: 'first' | 'second' } | { exhausted: true }> {
-    const second = { body: buildSecondTouch(key, name), touch: 'second' as const };
+    const second = { body: buildSecondTouch(key, name, rateOwed(openInboundTexts(got.messages).join('\n\n'), prior)), touch: 'second' as const };
     // startAtSecond: the point was made already by construction (the sender is
     // answering it), so the ladder starts at the shorter touch. Similarity alone
     // cannot be trusted here: a first body with an extra paragraph appended
@@ -1295,6 +1310,38 @@ export async function maybePartnershipDraft(
     if (!applicant) await store.upsertApplicant({ threadId: thread.id, contactEmail: thread.contact_email, stage: 'declined' });
     else await store.setApplicantStage(thread.id, 'declined', null);
     return { draftId, send: holdReasons.length === 0 && touch === 'first' };
+  }
+
+  // The stage is written when the first reply is DRAFTED, not when it is sent. A
+  // sender we have never written to is still owed a FIRST reply, whatever the
+  // stage says: not the holding ack (thread 62b8651d, 2026-11-28: a cold pitch was
+  // told "your application is still in review") and not the shorter reminder
+  // ("Thanks for coming back to us", sent as a first email on 2026-12-31 after
+  // the owner pressed Regenerate). It is written again from everything they have
+  // said so far, so it also answers what they added while they waited. Only when
+  // an unsent funnel draft exists (waiting, or replaced when they wrote again): a
+  // row without one keeps the behaviour below. The stage stays. HITL.
+  if (applicant?.stage === 'passed_to_form' && pool === 'none' && !got.messages.some((m) => m.direction === 'outbound')) {
+    const unsent = [await store.getPendingDraft(thread.id), await store.getLatestSupersededDraft(thread.id)];
+    if (unsent.some((d) => d?.model === 'partnership-screen')) {
+      if (refusesProgramme(inboundText)) return null;
+      const asked = {
+        rateAbove: detectRateAboveStandard(inboundText), commission: asksCommission(inboundText),
+        access: detectAccessRequest(inboundText), offPlatform: detectOffPlatformRequest(inboundText),
+      };
+      const holdReasons = opts.force ? [] : ['first_reply_never_sent'];
+      const touched = readerMarketer || detectServicePitch(inboundText)
+        ? await insertTouched('service_prove_first', buildServiceProveFirst(name, asked), { holdReasons })
+        : asked.access
+          ? await insertTouched('access_decline', buildAccessDecline(name), { holdReasons })
+          : await insertTouched('signup_invite', buildSignupInvite(name, asked), { holdReasons });
+      if ('exhausted' in touched) return onExhausted();
+      if (!opts.force) {
+        await maybeAlertOwner(env, cfg, thread.shop, thread,
+          'This sender wrote again before our first reply was sent - that first reply is ready again for your review.', 'affiliate', _fetchImpl);
+      }
+      return { draftId: touched.draftId, send: false };
+    }
   }
 
   // Off-platform intercept (2026-07-08): an IN-FLIGHT applicant (screened, invited,
@@ -1587,30 +1634,6 @@ export async function maybePartnershipDraft(
     // the holding ack, so nothing that was not pointed at the form is moved.
     const pointedAtForm = got.messages.some((m) => m.direction === 'outbound' && (m.body_text ?? '').includes(AFFILIATE_APPLY_URL));
     const askedByEmail = got.messages.some((m) => m.direction === 'outbound' && (m.body_text ?? '').includes(QUALIFYING_MARKER));
-    // The stage is written when the first reply is DRAFTED, not when it is
-    // sent. A sender who writes again before that draft goes out has received
-    // nothing: nobody is reviewing anything, and the holding ack below would
-    // tell them otherwise (thread 62b8651d, 2026-11-28 and 11-30: a cold pitch
-    // was told "your application is still in review"). Their first reply is
-    // still owed, so the draft that was replaced is put up again, unchanged.
-    // HITL + owner alert. Only when a replaced funnel draft exists: a row with
-    // no such draft (test-seeded, or legacy) keeps the behaviour below.
-    const nothingSent = !got.messages.some((m) => m.direction === 'outbound');
-    if (applicant.stage === 'passed_to_form' && pool === 'none' && nothingSent) {
-      const unsent = await store.getLatestSupersededDraft(thread.id);
-      if (unsent && unsent.model === 'partnership-screen' && unsent.body_text) {
-        let meta: DraftMeta | undefined;
-        try { meta = unsent.meta_json ? (JSON.parse(unsent.meta_json) as DraftMeta) : undefined; } catch { meta = undefined; }
-        const draftId = await store.insertDraft({
-          threadId: thread.id, bodyText: unsent.body_text, bodyHtml: renderReplyHtml(unsent.body_text),
-          confidence: null, quotesPriceOrder: false, holdReasons: ['first_reply_never_sent'], model: 'partnership-screen', status: 'pending',
-          ...(meta ? { meta } : {}),
-        });
-        await maybeAlertOwner(env, cfg, thread.shop, thread,
-          'This sender wrote again before our first reply was sent - that first reply is ready again for your review.', 'affiliate', _fetchImpl);
-        return { draftId, send: false };
-      }
-    }
     if (applicant.stage === 'passed_to_form' && pool === 'none' && pointedAtForm && !askedByEmail) {
       const touched = await insertTouched('signup_invite', buildSignupInvite(name, { rateAbove, offPlatform: offPlatformNow }), { startAtSecond: true });
 
