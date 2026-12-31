@@ -1552,9 +1552,14 @@ export async function maybePartnershipDraft(
     if (countProgrammeIntroductions(got.messages) >= 2 && isSellerThread(reading, latestNewText)) {
       return draftFinalAnswer(SELLER_FINAL_ALERT);
     }
+    // Owner 2026-12-31: a sender who REFUSES the affiliate route is not reminded
+    // of it. The general drafter answers what they wrote; programme.ts keeps the
+    // programme out of that reply unless they ask our commission. An earlier
+    // refusal still counts until they apply (a partner row then exists).
+    if (refusesProgramme(latestNewText) || (pool === 'none' && refusesProgramme(inboundText))) return null;
     // Owner rule 2026-09-04 (Paul's thread): an applicant who answers the
-    // programme by INSISTING on a different arrangement, introduced once: the
-    // shorter programme reminder, i.e. the earlier "tell them about the only
+    // programme by INSISTING on a different arrangement WITHOUT refusing it,
+    // introduced once: the shorter programme reminder, i.e. the earlier "tell them about the only
     // programme" rule, stage unchanged. HITL. (Introduced twice is the seller
     // final answer above.)
     if (detectAlternativeCollaboration(latestNewText)) {

@@ -19,6 +19,8 @@ export function asksAboutProgramme(text: string, customer = false): boolean {
     || /\bcommissions?\b/i.test(text) || /\b(?:type|kind|form|sort)s?\s+of\s+(?:partnership|collaboration)\b/i.test(text);
 }
 
+const OTHER_THAN_PROGRAMME = /\b(?:other than|besides|apart from|except|outside(?: of)?|without)\b[^?]{0,40}\b(?:affiliates?|referral|commissions?)\b/i;
+
 function questionsIn(text: string): string[] {
   return text.split(/(?<=[.!?])\s+|\n{2,}/).filter((s) => s.includes('?'));
 }
@@ -34,14 +36,18 @@ export function programmeLevel(opts: {
   openText: string;
   /** We have already introduced the programme on this thread. */
   introduced: boolean;
+  /** They refused the programme earlier on this thread (pull request 45 review). */
+  refusedBefore?: boolean;
   /** The thread is filed as an affiliate approach. */
   affiliateLane?: boolean;
 }): ProgrammeLevel {
   const { reading, openText, introduced } = opts;
-  // A refusal ends it, unless they ask our commission in their own words. The
-  // reader's paraphrase does not count: it repeats the word from the refusal.
-  if (refusesProgramme(openText)) {
-    return questionsIn(openText).some((q) => !refusesProgramme(q) && (/\bcommissions?\b/i.test(q) || asksForRate(q))) ? 'full' : 'none';
+  // A refusal ends it, now and on later messages, unless they ask about our
+  // commission or the affiliate programme in their own words. The reader's
+  // paraphrase does not count: it repeats the word from the refusal.
+  if (opts.refusedBefore || refusesProgramme(openText)) {
+    return questionsIn(openText).some((q) => !refusesProgramme(q) && !OTHER_THAN_PROGRAMME.test(q)
+      && (/\b(?:commissions?|affiliates?|referral)\b/i.test(q) || asksForRate(q))) ? 'full' : 'none';
   }
   const role = reading?.senderRole;
   const customer = role === 'customer';

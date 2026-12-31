@@ -9,7 +9,7 @@ import { draftReply, renderReplyHtml, applyFooter, stripTrailingSignoff, sanitiz
 import { threadFilesFor, threadFilesOrNull, contactFilesFor } from './attachments';
 import { autoSendDecision, mentionsMoney, withExtraHolds } from './autosend';
 import { sendReply } from './send';
-import { maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, AFFILIATE_APPLY_URL } from './partnership';
+import { maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, refusesProgramme, AFFILIATE_APPLY_URL } from './partnership';
 import { maybeAlertOwner } from './alert';
 import { proposeInvoice } from './propose-invoice';
 import { adminForShop } from './invoice-routes';
@@ -29,7 +29,7 @@ import type { AgentContext, CategoryAgent, Department, Grounding } from './agent
 import type { ThreadRow, InvoiceLineItem, DraftMeta } from './types';
 import { CjClient, CjTokenManager, cjFetchFromEnv } from '../cj';
 import { readThread, isSupplierRole, type ThreadReading } from './thread-read';
-import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed, mentionsProgramme } from './draft-quality';
+import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed, exceedsProgramme } from './draft-quality';
 import { openBatchHasNoNewWords } from './contentless';
 import { Vault } from '../vault';
 import { runSupplierBackfillStep } from './supplier-backfill';
@@ -521,7 +521,7 @@ export async function composeDraftForThread(
   // 2026-12-31): one answer for the prompt, the gate and the final clean-up.
   const programme = programmeLevel({
     reading, openText: latestInbound, introduced: countProgrammeIntroductions(got.messages) > 0,
-    affiliateLane: agent.category === 'affiliate',
+    refusedBefore: cleaned.some(refusesProgramme), affiliateLane: agent.category === 'affiliate',
   });
   const ctx: AgentContext = {
     programme, store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,
@@ -610,7 +610,7 @@ export async function composeDraftForThread(
     // Still not answered, or still pitching the programme, after the revisions
     // and the clean-up (owner decision 2026-12-31).
     ...(draft.unanswered?.length ? ['question_unanswered'] : []),
-    ...(!supplierLane && programme === 'none' && mentionsProgramme(draft.bodyText) ? ['programme_not_asked'] : []),
+    ...(!supplierLane && exceedsProgramme(draft.bodyText, programme) ? ['programme_not_asked'] : []),
     // A reply still claiming a file we never held, or (supplier lane) still
     // asking for one they already sent, after the revisions (design section 6).
     ...fileHoldReasons(draft.bodyText, fileCtx, agent.category === 'supplier'),

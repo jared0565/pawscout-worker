@@ -138,6 +138,16 @@ describe('programmeLevel: when a reply may mention the affiliate programme', () 
     // The reader's paraphrase alone does not undo a refusal in their own words.
     expect(level('marketer', ['Are you open to a non-commission arrangement?'], "I'm not looking for an affiliate or commission-based partnership.")).toBe('none');
   });
+  // Pull request 45 review: the refusal was forgotten on their next message.
+  it('an earlier refusal still counts, until they ask about commission or the affiliate programme themselves', () => {
+    const after = (q: string) => programmeLevel({ reading: reading({ senderRole: 'unknown', openAsks: [q] }), openText: q, introduced: true, refusedBefore: true });
+    expect(after('Do you offer any other type of collaboration?')).toBe('none');
+    expect(after('Are you open to a partnership on a fixed fee?')).toBe('none');
+    expect(after('Is there anything other than the affiliate programme?')).toBe('none');
+    expect(after('What commission would you pay?')).toBe('full');
+    expect(after('Would 3% be fair?')).toBe('full');
+    expect(after('How do I join your affiliate programme?')).toBe('full');
+  });
   it('a greeting or an ordinary customer question never gets it', () => {
     expect(level('unknown', [], 'Merry Christmas! We hope to build a great partnership with you in the coming year!')).toBe('none');
     expect(level('customer', ['Is the 10% code still valid?'], 'Is the 10% code still valid?')).toBe('none');
@@ -174,6 +184,12 @@ describe('the gate holds a draft to that level', () => {
     expect(findDraftIssues(bare, { programme: 'full', priorOutbound: [PROGRAMME_PARA] })).toEqual([]);
     expect(ensureProgrammeLink('Yes, we ship to Germany.', 'full', [])).toBe('Yes, we ship to Germany.');
     expect(ensureProgrammeLink(bare, undefined, [])).toBe(bare);
+  });
+  // Gate review 27c22c4f: our figures without the word "affiliate" passed the gate.
+  it('commission figures alone are flagged when the programme was not asked about', () => {
+    const bare = 'We are not looking for that at the moment. You would earn 2% of the goods value of every paid order.';
+    expect(findDraftIssues(bare, { programme: 'none' }).length).toBe(1);
+    expect(findDraftIssues(bare, { programme: 'full', priorOutbound: [PROGRAMME_PARA] })).toEqual([]);
   });
   it('an event discount is not a programme mention', () => {
     const event = 'Yes, the Boxing Day sale is on: 15% off with code BOXING until 31 December.';
@@ -357,6 +373,16 @@ describe('composeDraftForThread on the audited threads', () => {
     expect(m.systems[0]).not.toContain(PARTNERSHIP_STANCE);
   });
 
+  it('a sender who refused earlier and asks for another arrangement is not pitched again', async () => {
+    const ask = 'Do you offer any other type of collaboration?';
+    const { s, tid } = await seed(["I'm not looking for an affiliate or commission-based partnership.", ask], 'That is not something we need at the moment, but thank you for explaining.');
+    const m = model(reading({ senderRole: 'unknown', offered: '', openAsks: [ask] }), [`We have no other arrangement to offer at the moment, but thank you for asking about it.\n\n${PROGRAMME_PARA}`]);
+    await compose(s, tid, m.fetchImpl);
+    const body = (await s.getPendingDraft(tid))!.body_text;
+    expect(body).toContain('no other arrangement');
+    expect(body).not.toMatch(/affiliate/i);
+  });
+
   it('a service offer keeps the link and loses the figures', async () => {
     const { s, tid } = await seed(['A fresh website for the new year? Reply and I will share a few ideas and our pricing.']);
     const m = model(reading({}), [`Thank you for getting in touch! We are not looking for a redesign at the moment.\n\n${PROGRAMME_PARA}\n\n${FIGURES_PARA}`]);
@@ -385,6 +411,15 @@ describe('composeDraftForThread on the audited threads', () => {
     const m = model(reading({ senderRole: 'customer', openAsks: ['Do the beds come in blue?'], offered: '' }), ['Our beds are soft, washable and made for dogs and cats of every size.'], [[1]]);
     await compose(s, tid, m.fetchImpl);
     expect((await s.getPendingDraft(tid))!.hold_reasons).toContain('question_unanswered');
+  });
+
+  it('a reply that is only our commission figures is held, asked about or not', async () => {
+    const bare = 'You would earn 2% of the goods value of every paid order placed with your own code.';
+    for (const [over, text] of [[{ senderRole: 'unknown', offered: '' }, 'Tell me more about your shop please.'], [{}, 'We design websites and would love to help.']] as const) {
+      const { s, tid } = await seed([text]);
+      await compose(s, tid, model(reading(over as Partial<ThreadReading>), [bare]).fetchImpl);
+      expect((await s.getPendingDraft(tid))!.hold_reasons, text).toContain('programme_not_asked');
+    }
   });
 
   // Pull request 44 review: the answer sat in a sentence the clean-up removes.
