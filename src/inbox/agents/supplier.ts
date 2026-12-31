@@ -16,7 +16,7 @@ import type { SupplierRow } from '../supplier-register';
 
 export const SUPPLIER_PROMPT =
   'This sender offers to SUPPLY US goods, packaging or materials, or supply-chain services such as warehousing, fulfilment or logistics. They are a supplier, not a customer and not a partnership. ' +
-  'Write a few short sentences that: (1) answer any direct question they asked, from the store facts only; ' +
+  'Write a few short sentences that: (1) answer any direct question they asked, from the store facts only; if they ask what we are sourcing, restocking or need, say we have nothing specific to request at the moment, never that we have no need for their range; ' +
   '(2) mention the range or service they described in a few words (for example "your pet grooming tools"), not a list of every product, and without thanking them again, because the opening thank-you covers that; ' +
   '(3) if the conversation shows a "Files with this message" line, acknowledge those files briefly by name and do not ask for a catalogue; if they mention a file but none arrived, or a "Files sent but not kept" line shows, follow that instead; otherwise say they are welcome to email over their catalogue, price list, specifications or product listing; ' +
   '(4) unless the thread reading says a website or store link is already given, ask for the link to their website or their Alibaba or other online store, for our reference; ' +
@@ -33,7 +33,8 @@ export const SUPPLIER_PROMPT =
 // are noted and kept. No catalogue invitation, no questions, nothing on files.
 export const OFF_NICHE_SUPPLIER_PROMPT =
   'This sender offers goods or services outside our range (dog and cat products). Write one or two short sentences after the opener: say we have noted their details and keep them on file for future reference. ' +
-  'Answer a direct question only from the store facts. Do not invite a catalogue or any file, do not ask for links, do not ask about dropshipping, do not mention files, and promise nothing.';
+  'If they ask what we need or whether we want it, say in a friendly way that we have no need for it at the moment, naming it in a word or two (for example "caps or hats"); never answer that with the privacy reply. ' +
+  'Answer any other direct question only from the store facts. Do not invite a catalogue or any file, do not ask for links, do not ask about dropshipping, do not mention files, and promise nothing.';
 
 /** True when the supplier grounding says the register files this sender off-niche. */
 export function isOffNicheGrounding(g: Grounding): boolean {

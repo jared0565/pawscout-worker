@@ -328,11 +328,12 @@ describe('composeDraftForThread grounds an affiliate-classified thread in the me
 
     const systems: string[] = [];
     // The thread reader's own call is answered by withReader, so `systems`
-    // holds the drafter's prompts only, as before the reader existed.
+    // holds the drafter's prompts only, as before the reader existed; the answer
+    // check (2026-12-31) is left out the same way.
     const fakeFetch = withReader((async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}'));
       const sys = (body.messages ?? []).find((m: { role: string }) => m.role === 'system');
-      if (sys) systems.push(String(sys.content));
+      if (sys && !String(sys.content).startsWith('ANSWER CHECK.')) systems.push(String(sys.content));
       return new Response(JSON.stringify({
         choices: [{ message: { content: JSON.stringify({ customerAsks: ['reach you directly'], bodyText: 'Yes, you can reach us directly at contact@activepaw.co.uk and we reply within one working day.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false }) } }],
         usage: { cost: 0.0001 }

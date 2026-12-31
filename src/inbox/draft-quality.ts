@@ -12,7 +12,8 @@
 // modes the owner actually edits out: a reply with NO substance (only courtesy +
 // sign-off), an over-long reply, or a missing direct answer when one is owed.
 
-import { repeatsPriorOutbound } from './repeat';
+import { AFFILIATE_APPLY_URL } from './affiliate-link';
+import { repeatsPriorOutbound, repeatsPriorParagraph } from './repeat';
 import type { SupplierFacts } from './supplier-register';
 import type { AttachmentRow, MessageRow } from './types';
 
@@ -164,6 +165,50 @@ export interface DraftQualityContext {
   finalClose?: boolean;     // supplier lane: our last reply to the address, so it invites nothing (design 2026-12-02)
   files?: FileContext;      // what the stored file rows say arrived (design 2026-11-14, section 6)
   openText?: string;        // the open inbound text, for the missing-file and refused-file rules
+  programme?: ProgrammeLevel; // whether the reply may mention the affiliate programme (owner decision 2026-12-31)
+}
+
+// --- The affiliate programme, only when it belongs (owner decision 2026-12-31) ---
+
+/** How much a reply may say about the affiliate programme; programme.ts decides. */
+export type ProgrammeLevel = 'full' | 'link' | 'none';
+
+// The programme's own words. A storewide event also has a discount code and a
+// percentage, so neither is a signal on its own.
+const PROGRAMME_RE = /apps\/pawscout\/affiliate|\baffiliates?\b|\btracked orders?\b|\bpartner(?:ship)? programme\b|\bpromote (?:us|active paw)\b/i;
+const COMMISSION_RE = /\b\d{1,2}(?:\.\d+)?\s*%[^.!?\n]*\b(?:goods value|commission|paid orders?|tracked orders?|per (?:sale|order))\b|\bcommission\b[^.!?\n]*\b\d{1,2}(?:\.\d+)?\s*%/i;
+
+export function mentionsProgramme(text: string): boolean { return PROGRAMME_RE.test(text); }
+/** The reply gives our commission in figures. */
+export function statesCommission(text: string): boolean { return COMMISSION_RE.test(text); }
+
+/** The reply introduces the programme on this thread but gives no link (owner
+ * rule 2026-08-14: an introduction always carries it). */
+function owesProgrammeLink(text: string, level: ProgrammeLevel | undefined, prior: ReadonlyArray<string | null> | undefined): boolean {
+  return (level === 'full' || level === 'link') && mentionsProgramme(text) && !text.includes(AFFILIATE_APPLY_URL)
+    && !(prior ?? []).some((b) => b?.includes(AFFILIATE_APPLY_URL));
+}
+/** Backstop: the link as its own closing line when the revisions left it out. */
+export function ensureProgrammeLink(bodyText: string, level: ProgrammeLevel | undefined, prior: ReadonlyArray<string | null> | undefined): string {
+  return owesProgrammeLink(bodyText, level, prior) ? `${bodyText.trimEnd()}\n\nYou can apply here: ${AFFILIATE_APPLY_URL}` : bodyText;
+}
+
+/** Deterministic backstop after the revisions: the sentences the level does not
+ * allow come out. A reply that would be left with no answer is returned as it
+ * was; the caller holds it instead. */
+export function stripProgramme(bodyText: string, level: ProgrammeLevel): string {
+  if (level === 'full') return bodyText;
+  const banned = (s: string) => statesCommission(s) || (level === 'none' && mentionsProgramme(s));
+  if (!banned(bodyText)) return bodyText;
+  const kept: string[] = [];
+  for (const p of bodyText.split(/\n{2,}/)) {
+    const sentences = sentenceSpans(p).map((sp) => p.slice(sp.start, sp.end));
+    if (!sentences.some(banned)) { kept.push(p); continue; }
+    const rest = sentences.filter((s) => !banned(s)).join(' ').trim();
+    if (rest) kept.push(rest);
+  }
+  const out = kept.join('\n\n');
+  return substanceWordCount(out) < MIN_SUBSTANCE_WORDS ? bodyText : out;
 }
 
 /** The questions a supplier reply still owes: the link to their website or
@@ -541,6 +586,16 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
   }
   if (ctx.priorOutbound && ctx.priorOutbound.length > 0 && repeatsPriorOutbound(bodyText, ctx.priorOutbound)) {
     issues.push("This reply repeats a message we already sent on this thread. Never send the same message twice: write a SHORTER reply that acknowledges what they just said and adds only what is new, or points back to the earlier reply in one sentence.");
+  } else if (ctx.priorOutbound && ctx.priorOutbound.length > 0 && repeatsPriorParagraph(bodyText, ctx.priorOutbound)) {
+    issues.push('One paragraph of this reply was already sent on this thread. Remove it: say only what is new, or point back to the earlier reply in a few words.');
+  }
+  if (ctx.programme === 'none' && mentionsProgramme(bodyText)) {
+    issues.push('Remove every mention of the affiliate programme, its link, a partner code and commission: they did not ask about it, or we have already told them. Answer what they wrote instead; for something they offer to sell us, one friendly sentence saying it is not something we need at the moment is enough.');
+  } else if (ctx.programme === 'link' && statesCommission(bodyText)) {
+    issues.push('Remove the commission figures: they did not ask about commission. Keep the answer to what they offered, and at most one sentence with the affiliate link.');
+  }
+  if (owesProgrammeLink(bodyText, ctx.programme, ctx.priorOutbound)) {
+    issues.push(`This reply introduces the affiliate programme without the link. Add it once: ${AFFILIATE_APPLY_URL}`);
   }
   if (ctx.customerText && volunteersTradeDecline(bodyText, ctx.customerText)) {
     issues.push("The customer did not ask for wholesale or trade terms, a bulk discount or a reseller arrangement; they want to buy. Remove every mention of wholesale, trade terms, resellers and what we are 'focused on', and do not decline anything. Answer what they asked, say they are welcome to order any quantity through the website, and that the delivery cost depends on their destination and what is in the basket and is shown at checkout before payment.");
@@ -571,6 +626,12 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
   }
   if (ctx.supplierLane && ctx.offNiche && invitesFiles(bodyText)) {
     issues.push('This supplier offers goods outside our range. Do not invite a catalogue or any file; say only that we have noted their details and keep them on file for future reference.');
+  }
+  // "Which cap styles are you sourcing?" was answered "we keep our sourcing
+  // details private" (audit 2026-12-31): a seller asking what we need is owed a
+  // plain "not at the moment", which gives nothing away.
+  if (ctx.supplierLane && ctx.offNiche && /\bprivate\b/i.test(bodyText)) {
+    issues.push('Do not answer a supplier with the privacy reply. Say in a friendly way that we have no need for what they offer at the moment, naming it in a word or two, and that we keep their details on file.');
   }
   if (ctx.files) {
     if (ctx.files.held.length === 0 && claimsFileReceived(bodyText)) {
@@ -608,26 +669,38 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
  * Runtime self-correction loop. Check the draft against the bar; while it fails,
  * ask `revise` (the LLM-backed reviser, injected so this stays pure/testable) to
  * fix it, handing over the concrete issues as feedback. Returns the BEST candidate
- * seen (fewest issues), so a revision that makes things worse never wins, and a
- * reviser failure (null) degrades to the current draft. Bounded by `maxAttempts`.
+ * seen (fewest open questions, then fewest other issues, then the fewest words over
+ * the limit), so a revision that
+ * makes things worse never wins, and a reviser failure (null) degrades to the
+ * current draft. Bounded by `maxAttempts`. The word tie-break is from the audit of
+ * 2026-12-31: a 153-word draft cut to 115 still had one issue, so the longer
+ * original was kept. `deeper` is the answer check: it reads every candidate, and an
+ * answer a few words too long always beats a short reply that dodges.
  */
 export async function refineUntilClean<T extends { bodyText: string }>(
   initial: T,
   revise: (prev: T, issues: string[]) => Promise<T | null>,
   ctx: DraftQualityContext = {},
-  maxAttempts = 2
+  maxAttempts = 2,
+  deeper?: (candidate: T) => Promise<string[]>
 ): Promise<T> {
-  let best = initial;
-  let bestCount = findDraftIssues(initial.bodyText, ctx).length;
+  const inspect = async (c: T): Promise<{ issues: string[]; rank: number[] }> => {
+    const open = deeper ? await deeper(c) : [];
+    const issues = findDraftIssues(c.bodyText, ctx);
+    return { issues: [...open, ...issues], rank: [open.length, issues.length, Math.max(0, countWords(c.bodyText) - (ctx.maxWords ?? 110))] };
+  };
+  const better = (a: number[], b: number[]) => { const i = a.findIndex((n, k) => n !== b[k]); return i >= 0 && a[i] < b[i]; };
   let current = initial;
-  let currentIssues = findDraftIssues(current.bodyText, ctx);
+  let seen = await inspect(current);
+  let best = initial;
+  let bestRank = seen.rank;
 
-  for (let i = 0; i < maxAttempts && currentIssues.length > 0; i++) {
-    const revised = await revise(current, currentIssues);
+  for (let i = 0; i < maxAttempts && seen.issues.length > 0; i++) {
+    const revised = await revise(current, seen.issues);
     if (!revised) break; // reviser unavailable -> keep the best so far
     current = revised;
-    currentIssues = findDraftIssues(current.bodyText, ctx);
-    if (currentIssues.length < bestCount) { best = current; bestCount = currentIssues.length; }
+    seen = await inspect(current);
+    if (better(seen.rank, bestRank)) { best = current; bestRank = seen.rank; }
   }
   return best;
 }

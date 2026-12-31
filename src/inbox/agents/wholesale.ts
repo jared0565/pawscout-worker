@@ -1,5 +1,5 @@
 import type { CategoryAgent, Grounding } from './types';
-import { PARTNERSHIP_STANCE } from '../partnership';
+import { partnershipPolicyFor, programmeData } from '../programme';
 
 export const wholesaleAgent: CategoryAgent = {
   category: 'wholesale-b2b',
@@ -10,8 +10,8 @@ export const wholesaleAgent: CategoryAgent = {
   // honesty-first sales guardrails as the lead agent. It used to be a decline
   // desk only, and a buyer of five was turned away by it.
   commercial: true,
-  async ground(): Promise<Grounding> { return { confident: true, facts: '', quotesFigure: false }; },
-  promptFragment(): string {
+  async ground(ctx): Promise<Grounding> { return { confident: true, facts: '', quotesFigure: false, data: programmeData(ctx) }; },
+  promptFragment(g: Grounding): string {
     // Owner rule 2026-09-21: a quantity is a purchase. "I have 5 customers who
     // need this product" asked for no terms at all, was labelled wholesale, and
     // the old prompt made the decline the FIRST sentence whatever was asked. The
@@ -32,7 +32,7 @@ export const wholesaleAgent: CategoryAgent = {
       // lands here. Without the stance this agent would decline the commission
       // question outright. Only volunteer the programme if they raise promoting
       // us - a pure bulk-order enquiry still just gets the retail answer.
-      + PARTNERSHIP_STANCE;
+      + partnershipPolicyFor(g);
   },
   deterministicAppendix(): string | null { return null; }
 };

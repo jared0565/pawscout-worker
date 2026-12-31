@@ -353,7 +353,7 @@ function renderInboxThread(thread,messages,labels,draft,invoice,applicant,contac
     +'<option value="">Use a template…</option>'
     +'<option value="signup_invite">Affiliate programme: introduction (apply link)</option>'
     +'<option value="signup_followup">Affiliate programme: follow-up (shorter, apply link)</option>'
-    +'<option value="service_prove_first">Service pitch: prove first (code trial, apply link)</option>'
+    +'<option value="service_prove_first">Service pitch: not at the moment (apply link)</option>'
     +'<option value="operations_decline">Internal operations decline</option>'
     +'<option value="collaboration_decline">Friendly decline (programme already introduced)</option>'
     +'<option value="access_decline">Access request decline (never granted, trial link)</option>'

@@ -111,6 +111,7 @@ export interface DraftResult {
   quotesPriceOrOrder: boolean; // LLM's own flag (OR'd with mechanical mentionsMoney downstream)
   commercialIntent: boolean;   // reply carried a CTA / grounded nudge (validator always sets it)
   customerAsks?: string[];     // the model's extract-first plan: what the customer is actually asking ([]=no answerable question)
+  unanswered?: string[];       // the sender's questions the final draft still leaves open (answer-check.ts)
 }
 
 export type DraftStatus = 'pending' | 'approved' | 'sent' | 'auto_sent' | 'discarded' | 'superseded';

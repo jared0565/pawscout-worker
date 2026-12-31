@@ -8,6 +8,8 @@ function fakeLlm(capture: { system?: string }) {
   return {
     available: true,
     async jsonChain(opts: any) {
+      // The answer check (2026-12-31) is a second call with its own shape.
+      if (opts.system.startsWith('ANSWER CHECK.')) return { ok: true, value: opts.validate({ unanswered: [] }), usage: { model: 'm', promptTokens: 1, completionTokens: 1, costUsd: 0 } };
       capture.system = opts.system;
       const value = opts.validate({ customerAsks: ['x'], bodyText: 'Sure, here is the answer.', confidence: 88, quotesPriceOrOrder: false, commercialIntent: true });
       return { ok: true, value, usage: { model: 'm', promptTokens: 1, completionTokens: 1, costUsd: 0 } };

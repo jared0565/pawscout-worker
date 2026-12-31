@@ -94,6 +94,19 @@ export function repeatsPriorOutbound(candidate: string | null | undefined, prior
   return prior.some((p) => isRepeatOf(candidate, p));
 }
 
+/** Courtesy that may close every reply: it says nothing, so it repeats nothing. */
+const COURTESY_PARAGRAPH = /\b(?:do not|don't) hesitate\b|\b(?:if you have|for) any (?:other |further )?questions?\b|^thank(?:s| you)\b/i;
+
+/** True when one whole paragraph of the candidate already went out on the thread
+ * (owner decision 2026-12-31). The message-level check above misses this: a reply
+ * with a new first sentence and the same programme paragraph under it scored as
+ * new, and the paragraph went out twice. */
+export function repeatsPriorParagraph(candidate: string | null | undefined, prior: ReadonlyArray<string | null>): boolean {
+  const paragraphs = (t: string | null | undefined) => stripQuotedReply(t ?? '').split(/\n[^\S\n]*\n\s*/).map((p) => p.trim()).filter(Boolean);
+  const sent = prior.flatMap(paragraphs);
+  return paragraphs(candidate).some((p) => !COURTESY_PARAGRAPH.test(p) && sent.some((q) => isRepeatOf(p, q)));
+}
+
 /** Which touch of a template a draft is: the full body, or its concise second
  * touch. Design 2026-11-19 (decision A): there is no third touch; the one-line
  * pointer that repeated forever is retired, and chooseTouch went with it. */

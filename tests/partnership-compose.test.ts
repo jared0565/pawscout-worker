@@ -90,20 +90,19 @@ describe('an affiliate mention always carries the apply link', () => {
   // refused. The reply says we receive a lot of offers, that promised results
   // cannot be checked in advance, and that everyone starts with their own
   // affiliate discount code, so tracked orders decide who can actually deliver.
-  // It filters rather than declines, states the rate, and never claims the old
-  // in-house policy (which read as a blank no).
-  it('the service prove-first answer explains the filter, links the code trial and states the rate, without declining', () => {
-    const body = buildServiceProveFirst('Jo');
+  // It filters rather than declines, and never claims the old in-house policy
+  // (which read as a blank no). Owner decision 2026-12-31: short, and the rate
+  // only when they asked about commission.
+  it('the service answer leaves the door open through the code, and states the rate when asked', () => {
+    const body = buildServiceProveFirst('Jo', { commission: true });
     expect(body.startsWith('Hi Jo,')).toBe(true);
-    expect(body).toMatch(/receive a lot of offers/i);
-    expect(body).toMatch(/no way to check in advance/i);
-    expect(body).toMatch(/who can actually deliver/i);
+    expect(body).toMatch(/not taking on proposals or outside services at the moment/i);
+    expect(body).toMatch(/the door is not closed/i);
+    expect(body).toMatch(/your code will show it/i);
     expect(body).toContain(AFFILIATE_APPLY_URL);
     expect(body).toContain(`${STANDARD_COMMISSION_PCT}% of the goods value`);
     expect(body).toContain(`${TIER_REVIEW_ORDERS} tracked orders`);
     expect(body).toContain(`up to ${TIER_MAX_PCT}%`);
-    expect(body).toMatch(/further conversation/i);
-    expect(body).toMatch(/no reply is needed/i);
     expect(body).not.toMatch(/in-house|settled policy|not something we take up|not a fit/i);
     expect(body).not.toMatch(/[\u2013\u2014]/);
     expect(body).toContain('Best Regards,\nActive Paw Partnerships');
@@ -111,16 +110,13 @@ describe('an affiliate mention always carries the apply link', () => {
 
   // Owner follow-up 2026-09-17: "some of them need access to the admin/sub-admin
   // account, which I will never approve, and some of them offer strategies and
-  // online store improvements." The first touch states both boundaries up front
-  // so an access-dependent vendor stops after one email: no store access of any
-  // kind, store changes stay with our team, proposals/audits/samples are not
-  // reviewed, and demand is the one thing the code can measure.
-  it('the prove-first answer states the access and store-change boundaries up front', () => {
-    const body = buildServiceProveFirst('Jo');
+  // online store improvements." Since 2026-12-31 the access boundary is said only
+  // to a sender who raises access, so everyone else gets the short reply.
+  it('the service answer states the access boundary when they raise access, and only then', () => {
+    expect(buildServiceProveFirst('Jo')).not.toMatch(/staff access/i);
+    const body = buildServiceProveFirst('Jo', { access: true });
     expect(body).toMatch(/do not give store, admin, collaborator or staff access/i);
     expect(body).toMatch(/needs none of it/i);
-    expect(body).toMatch(/stay with our own team/i);
-    expect(body).toMatch(/proposals, audits or sample work/i);
     expect(body).toMatch(/your code will show it/i);
   });
 
