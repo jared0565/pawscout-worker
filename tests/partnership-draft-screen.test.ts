@@ -290,9 +290,12 @@ describe('funnel never repeats a sent message', () => {
 // answers the programme by insisting on a DIFFERENT arrangement is not a
 // screened applicant checking in, so the holding note ("reviewing the fit") is
 // the wrong reply. Introduced twice and still insisting: the friendly decline,
-// applicant declined. Introduced once: the shorter invite follow-up (the
-// earlier "tell them about the only programme" rule). Any other reply at that
-// stage keeps the holding note.
+// applicant declined. Introduced once and insisting WITHOUT refusing the
+// programme: the shorter invite follow-up (the earlier "tell them about the only
+// programme" rule). Any other reply at that stage keeps the holding note.
+// Owner 2026-12-31: a sender who REFUSES the affiliate route gets no reminder at
+// all. The general drafter answers what they wrote, and programme.ts keeps the
+// programme out of that reply.
 describe('an invited applicant who insists on another form of collaboration', () => {
   const SIGNUP_CFG: TenantConfig = { ...CFG, inbox: { ...DEFAULT_INBOX, affiliateMode: 'signup_page' } };
   const REFUSAL = 'I\'m not looking to operate purely as a referral partner. What I had in mind is a more hands-on growth partnership, where I work alongside you to improve the customer journey and increase conversions, on a results-based collaboration.';
@@ -323,8 +326,8 @@ describe('an invited applicant who insists on another form of collaboration', ()
     expect((await s.getApplicantByThread(tid))!.stage).toBe('declined');
   });
 
-  it('introduced once and insisting: the shorter invite follow-up, not the holding note; stage unchanged', async () => {
-    const { s, tid } = await seedInvited('cd1.myshopify.com', 1, REFUSAL);
+  it('introduced once and insisting, without refusing the programme: the shorter invite follow-up, not the holding note; stage unchanged', async () => {
+    const { s, tid } = await seedInvited('cd1.myshopify.com', 1, 'I would propose a hands-on growth partnership where I work alongside you.');
     const got = (await s.getThreadWithMessages(tid))!;
     const r = await maybePartnershipDraft({ ...env } as any, s, SIGNUP_CFG, got.thread, got, noFetch);
     expect(r).not.toBeNull();
@@ -334,6 +337,27 @@ describe('an invited applicant who insists on another form of collaboration', ()
     expect(draft!.body_text).not.toMatch(/reviewing the fit|taking a look/i);
     expect(JSON.parse(draft!.hold_reasons ?? '[]')).toContain('repeat_touch');
     expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
+  });
+
+  it('introduced once and refusing the programme: no reminder, the drafter answers them, stage unchanged', async () => {
+    const { s, tid } = await seedInvited('cd3.myshopify.com', 1, REFUSAL);
+    const got = (await s.getThreadWithMessages(tid))!;
+    expect(await maybePartnershipDraft({ ...env } as any, s, SIGNUP_CFG, got.thread, got, noFetch)).toBeNull();
+    expect(await s.getPendingDraft(tid)).toBeNull();
+    expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
+  });
+
+  it('a refusal still counts on their next message, but not once they have applied', async () => {
+    const { s, tid } = await seedInvited('cd4.myshopify.com', 1, REFUSAL);
+    await s.insertOutboundMessage({ threadId: tid, messageId: '<o9@cd4>', from: 'contact@activepaw.co.uk', to: 'kasim@x.com', subject: 'Re: Partnership', bodyText: 'That is not something we need at the moment, but thank you for explaining.', bodyHtml: '<p>x</p>', sentAt: '2026-06-27T10:00:00Z' });
+    await s.insertInboundMessageIfNew({ threadId: tid, messageId: '<a9@cd4>', inReplyTo: null, references: [], from: 'kasim@x.com', to: 'sales@activepaw.co.uk', subject: 'Re: Partnership', bodyText: 'Could we have a quick call about it next week?', bodyHtml: null, headersJson: '{}', receivedAt: '2026-06-28T10:00:00Z' });
+    const got = (await s.getThreadWithMessages(tid))!;
+    expect(await maybePartnershipDraft({ ...env } as any, s, SIGNUP_CFG, got.thread, got, noFetch)).toBeNull();
+
+    // They changed their mind and applied: a partner row is queued, so the holding note is true.
+    const queued = new Proxy(s, { get: (o, k) => (k === 'partnerPoolState' ? async () => 'queued' : typeof (o as any)[k] === 'function' ? (o as any)[k].bind(o) : (o as any)[k]) });
+    expect(await maybePartnershipDraft({ ...env } as any, queued, SIGNUP_CFG, got.thread, got, noFetch)).not.toBeNull();
+    expect((await s.getPendingDraft(tid))!.body_text).toMatch(/reviewing|taking a look/i);
   });
 
   it('introduced twice, but a plain reply: the holding note as before, stage unchanged', async () => {
