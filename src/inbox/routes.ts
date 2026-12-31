@@ -6,7 +6,7 @@ import { sendReply } from './send';
 import { composeDraftForThread } from './sweep';
 import { startSupplierBackfill, readBackfillCursor } from './supplier-backfill';
 import { SUPPLIER_STATUSES, supplierFactsFor, type SupplierStatus } from './supplier-register';
-import { buildServiceProveFirst, buildSupplierAck, buildAccessDecline, buildOperationsDecline, buildCollaborationDecline, buildKeepToEmail, buildSignupInvite, detectRateAboveStandard, detectOffPlatformRequest, buildSecondTouch, type TouchTemplate } from './partnership';
+import { buildServiceProveFirst, buildSupplierAck, buildAccessDecline, buildOperationsDecline, buildCollaborationDecline, buildKeepToEmail, buildSignupInvite, detectRateAboveStandard, detectOffPlatformRequest, detectAccessRequest, asksCommission, buildSecondTouch, type TouchTemplate } from './partnership';
 import { outboundBodies, repeatsPriorOutbound, type TouchKind } from './repeat';
 import { renderReplyHtml, openInboundText, greetingName } from './draft';
 import { validateReading, type ThreadReading } from './thread-read';
@@ -240,11 +240,11 @@ export const DRAFT_TEMPLATES: { key: string; label: string }[] = [
   // 2026-09-17 (owner rule, prove-first): the service pitch decline is retired.
   // A growth/marketing/SEO vendor is told that with the number of offers we
   // receive, a tracked code trial is the only way we tell who can deliver, with
-  // the link and the rate; it stages them like the signup invite. A goods
+  // the link; it stages them like the signup invite (short since 2026-12-31). A goods
   // supplier (catalogue, packaging, "backup supplier") is thanked for the
   // listing and nothing more: neither declined nor sent to a trial that cannot
   // measure them.
-  { key: 'service_prove_first', label: 'Service pitch: prove first (code trial, apply link)' },
+  { key: 'service_prove_first', label: 'Service pitch: not at the moment (apply link)' },
   { key: 'operations_decline', label: 'Internal operations decline' },
   // 2026-09-04 (later, Paul's thread): for the applicant who was introduced to
   // the programme twice and still insists on a different arrangement. The
@@ -319,7 +319,7 @@ export async function applyDraftTemplate(db: D1Database, shop: string, threadId:
   let supplierDropshipKnown = false;
   if (key === 'signup_invite') body = buildSignupInvite(name, { rateAbove, offPlatform });
   else if (followup) body = buildSecondTouch('signup_invite', name);
-  else if (key === 'service_prove_first') body = buildServiceProveFirst(name);
+  else if (key === 'service_prove_first') body = buildServiceProveFirst(name, { rateAbove, commission: asksCommission(inboundText), access: detectAccessRequest(inboundText), offPlatform });
   else if (key === 'operations_decline') body = buildOperationsDecline(name);
   else if (key === 'collaboration_decline') body = buildCollaborationDecline(name);
   else if (key === 'supplier_ack') {

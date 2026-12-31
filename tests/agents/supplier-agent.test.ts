@@ -62,7 +62,7 @@ describe('supplier lane', () => {
 
   // "for future reference" is the owner's own edit on an off-niche reply (2026-11-16).
   it('the off-niche prompt is the spec copy: noted, on file, no files, no asks, no promises', () => {
-    expect(OFF_NICHE_SUPPLIER_PROMPT).toBe('This sender offers goods or services outside our range (dog and cat products). Write one or two short sentences after the opener: say we have noted their details and keep them on file for future reference. Answer a direct question only from the store facts. Do not invite a catalogue or any file, do not ask for links, do not ask about dropshipping, do not mention files, and promise nothing.');
+    expect(OFF_NICHE_SUPPLIER_PROMPT).toBe('This sender offers goods or services outside our range (dog and cat products). Write one or two short sentences after the opener: say we have noted their details and keep them on file for future reference. If they ask what we need or whether we want it, say in a friendly way that we have no need for it at the moment, naming it in a word or two (for example "caps or hats"); never answer that with the privacy reply. Answer any other direct question only from the store facts. Do not invite a catalogue or any file, do not ask for links, do not ask about dropshipping, do not mention files, and promise nothing.');
   });
 
   // Owner 2026-11-20: a supplier "no" is worded as not for now, in any natural

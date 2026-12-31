@@ -34,7 +34,8 @@ const GROUNDING: Grounding = { confident: true, facts: '', quotesFigure: false }
 async function captureDraftSystem(extra: Record<string, unknown> = {}) {
   const sink = { system: '' };
   const fetchImpl = (async (_u: string, init: RequestInit) => {
-    sink.system = JSON.parse(String(init.body)).messages[0].content;
+    const sys: string = JSON.parse(String(init.body)).messages[0].content;
+    if (!sys.startsWith('ANSWER CHECK.')) sink.system = sys; // the drafter's prompt, not the answer check's
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ customerAsks: ['q'], bodyText: 'Yes, we ship to Germany, and the cost is shown at checkout before payment.', confidence: 90, quotesPriceOrOrder: false, commercialIntent: false }) } }], usage: { cost: 0 } }), { status: 200 });
   }) as unknown as typeof fetch;
   const { draftReply } = await import('../../src/inbox/draft');
@@ -256,12 +257,13 @@ describe('draftReply scaffolding invariants', () => {
 // Owner rule 2026-09-17 (prove-first). The shared scaffolding beats every
 // agent's own prompt, so as long as it told every agent to decline a marketing
 // pitch with "not something we are looking into right now", 29 vendors in 30
-// days got exactly that blank decline. It now points a pitch at the prove-first
-// rule, and a goods supplier at a thank-you with no commitment.
-describe('shared scaffolding pitch rule (prove-first)', () => {
+// days got exactly that blank decline. Since 2026-12-31 it is the one place the
+// service-offer rule is stated: a friendly "not at the moment", then the link.
+describe('shared scaffolding pitch rule', () => {
   it('no longer tells every agent to decline a marketing pitch blankly', () => {
     expect(SHARED_SCAFFOLDING).not.toContain('not something we are looking into right now');
-    expect(SHARED_SCAFFOLDING).toContain('prove-first');
+    expect(SHARED_SCAFFOLDING).toContain('not something we need at the moment');
+    expect(SHARED_SCAFFOLDING).toContain('Never a flat or permanent no');
     expect(SHARED_SCAFFOLDING).toContain('SUPPLY US goods');
     // the WhatsApp rule survives on its own
     expect(SHARED_SCAFFOLDING).toContain('move to WhatsApp');
@@ -402,13 +404,10 @@ describe('sender rules in one ordered block', () => {
   });
 
   // Fix round 1 (2026-09-27 controller ruling): rule (b) now covers warehousing,
-  // fulfilment and logistics services, and the frozen EXCEPTION sentence below
-  // says "An offer to SELL US a service is answered with the prove-first rule" -
-  // a logistics sender matched both with no stated precedence. Rule (b) now says
-  // outright that it wins over the EXCEPTION for a logistics/warehousing/
-  // fulfilment offer.
-  it('states that a logistics offer is a supplier before the EXCEPTION service-pitch rule', () => {
-    expect(SHARED_SCAFFOLDING).toContain('a warehousing, fulfilment or logistics offer is a supplier, never a prove-first pitch');
+  // fulfilment and logistics services, and a logistics sender also matches rule
+  // (d), an offer to sell us a service. Rule (b) says outright that it wins.
+  it('states that a logistics offer is a supplier, not the service offer in rule (d)', () => {
+    expect(SHARED_SCAFFOLDING).toContain('A warehousing, fulfilment or logistics offer is a supplier, never the service offer in (d).');
   });
 });
 

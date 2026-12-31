@@ -296,7 +296,7 @@ describe('applyDraftTemplate', () => {
     expect(DRAFT_TEMPLATES.map((t) => t.key)).toEqual(['signup_invite', 'signup_followup', 'service_prove_first', 'operations_decline', 'collaboration_decline', 'access_decline', 'supplier_ack', 'keep_to_email']);
     expect(DRAFT_TEMPLATES[0].label).toMatch(/^Affiliate programme: introduction/);
     expect(DRAFT_TEMPLATES[1].label).toMatch(/^Affiliate programme: follow-up/);
-    expect(DRAFT_TEMPLATES[2].label).toMatch(/^Service pitch: prove first/);
+    expect(DRAFT_TEMPLATES[2].label).toMatch(/^Service pitch: not at the moment/);
     expect(DRAFT_TEMPLATES[4].label).toMatch(/^Friendly decline/);
     expect(DRAFT_TEMPLATES[5].label).toMatch(/^Access request decline/);
     expect(DRAFT_TEMPLATES[6].label).toMatch(/^Supplier: thanks, link and dropshipping question/);
@@ -385,7 +385,7 @@ describe('applyDraftTemplate', () => {
     const r = await applyDraftTemplate(env.DB, SHOP, tid, 'service_prove_first');
     expect(r.ok).toBe(true);
     const body = (r as { draft?: { body_text?: string } }).draft?.body_text ?? '';
-    expect(body).toMatch(/who can actually deliver/i);
+    expect(body).toMatch(/not taking on proposals or outside services at the moment/i);
     expect(body).toContain(AFFILIATE_APPLY_URL);
     expect(body).not.toMatch(/in-house/);
     expect((await s.getThreadWithMessages(tid))?.thread.status).toBe('needs_reply');

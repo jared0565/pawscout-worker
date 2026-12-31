@@ -9,6 +9,7 @@ import { COMMISSION_CLEARANCE_DAYS, type Env, type TenantConfig } from '../types
 import { LlmClient } from '../llm';
 import { resolveChain } from '../llm-resolve';
 import { maybeAlertOwner } from './alert';
+import { AFFILIATE_APPLY_URL } from './affiliate-link';
 import { resolveAgents } from './agents/config';
 import { AUTO_RATELIMIT_PER_SENDER_DAY } from './autosend';
 import { adminForShop } from './invoice-routes';
@@ -58,7 +59,7 @@ export const COMMISSION_TIERS_SENTENCE =
  * affiliate programme, it must carry this URL. "Let us know and we will send
  * you the details" is not an introduction, it is a dead end - the form is live,
  * self-serve and carries the screener, so there is nothing to withhold. */
-export const AFFILIATE_APPLY_URL = 'https://activepaw.co.uk/apps/pawscout/affiliate/apply';
+export { AFFILIATE_APPLY_URL };
 
 /** Mode comes from cfg.inbox.affiliateMode (owner-set in Settings, 2026-07-04):
  *  'funnel_voucher' (default) screens candidates for a discount-code trial and
@@ -215,17 +216,30 @@ export function detectVolumePitch(text: string): boolean {
 // never read as a rate. Accents are stripped first: live pitches write "agrëe".
 const RATE_PCT_RE = /\b(\d{1,2}(?:\.\d+)?)\s*(?:%|per\s*cent\b)/g;
 const RATE_AFTER_RE = /^\s*(?:commission|cut\b|rate\b|share\b|rev(?:enue)?\s*share|of\s+(?:(?:the|each|every|all|any|my|your)\s+)?(?:\w+\s+){0,2}(?:sales?|orders?|revenue|profits?|turnover)\b|per\s+(?:sale|order)\b)/;
+// "Would 3% be fair?", "Is 4% okay?" (audit 2026-12-31): the invite went out twice
+// without answering it, because neither side of the number held a commission word.
+const RATE_ASKED_RE = /^\s*(?:(?:be|is|sounds?|seems?)\s+)?(?:fair|ok|okay|fine|acceptable|reasonable|possible)\b[^.!?\n]{0,30}\?|^\s*work\b[^.!?\n]{0,20}\?/;
 const RATE_BEFORE_RE = /\b(?:commission|compensation|cut|rate|rev(?:enue)?\s*share|profit\s*share|payout|agree(?:\s+on)?|offer(?:\s+(?:me|us))?|give\s+(?:me|us)|pay\s+(?:me|us)|accept|open\s+to|settle\s+(?:on|for)|how\s+about)\s+(?:(?:is|of|at|be|would|will|just|only|about|around|a|an)\s+){0,3}$/;
-export function detectRateAboveStandard(text: string): boolean {
+/** Every percentage the sender names as a rate for themselves. */
+function namedRates(text: string): number[] {
+  const rates: number[] = [];
   const t = text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   for (const m of t.matchAll(RATE_PCT_RE)) {
-    if (!(Number(m[1]) > STANDARD_COMMISSION_PCT)) continue;
     const at = m.index ?? 0;
     const before = t.slice(Math.max(0, at - 40), at);
     const after = t.slice(at + m[0].length, at + m[0].length + 60);
-    if (RATE_AFTER_RE.test(after) || RATE_BEFORE_RE.test(before)) return true;
+    if (RATE_AFTER_RE.test(after) || RATE_ASKED_RE.test(after) || RATE_BEFORE_RE.test(before)) rates.push(Number(m[1]));
   }
-  return false;
+  return rates;
+}
+export function detectRateAboveStandard(text: string): boolean {
+  return namedRates(text).some((r) => r > STANDARD_COMMISSION_PCT);
+}
+
+/** They raise commission or a percentage of sales themselves, so the reply owes
+ * them our figures (owner rulings 2026-08-07 and 2026-12-31). */
+export function asksCommission(text: string): boolean {
+  return /\bcommissions?\b/i.test(text) || namedRates(text).length > 0;
 }
 
 /** Pure service pitch (site-speed/SEO/listing/design/marketing vendors):
@@ -241,6 +255,16 @@ export function detectServicePitch(text: string): boolean {
   return offer && service;
 }
 
+/** The sender says in so many words that they do not want the referral or
+ * affiliate programme, or want another kind of arrangement. Message TEXT only. */
+export function refusesProgramme(text: string): boolean {
+  const t = text.toLowerCase();
+  // "for" (design 2026-11-19): "not looking for affiliate opportunities".
+  return /\bnot\s+(?:looking|interested|keen|wanting|willing|able)\s+(?:to|in|for)\s+(?:\w+\s+){0,4}?(?:referral|affiliate)/.test(t)
+    || /\b(?:rather than|instead of|beyond|more than)\s+(?:\w+\s+){0,3}?(?:referral|affiliate)/.test(t)
+    || /\b(?:different|another|alternative|other)\s+(?:kind|type|form|sort)\s+of\s+(?:partnership|collaboration|arrangement|deal)\b/.test(t);
+}
+
 /** An invited applicant INSISTING on a different arrangement instead of the
  * programme they were pointed at: refusing the referral/affiliate model in so
  * many words, naming a hands-on / consulting / results-based / retainer
@@ -252,17 +276,12 @@ export function detectServicePitch(text: string): boolean {
  * deterministic; message TEXT only. */
 export function detectAlternativeCollaboration(text: string): boolean {
   const t = text.toLowerCase();
-  const refusesProgramme =
-    // "for" (design 2026-11-19): "not looking for affiliate opportunities".
-    /\bnot\s+(?:looking|interested|keen|wanting|willing|able)\s+(?:to|in|for)\s+(?:\w+\s+){0,4}?(?:referral|affiliate)/.test(t)
-    || /\b(?:rather than|instead of|beyond|more than)\s+(?:\w+\s+){0,3}?(?:referral|affiliate)/.test(t)
-    || /\b(?:different|another|alternative|other)\s+(?:kind|type|form|sort)\s+of\s+(?:partnership|collaboration|arrangement|deal)\b/.test(t);
   const otherArrangement =
     /\bhands[-\s]on\b/.test(t)
     || /\b(?:growth|strategic|consulting|advisory|management|equity)\s+(?:partnership|collaboration|arrangement|role|model)\b/.test(t)
     || /\b(?:results?|performance|revenue|profit)[-\s]based\s+(?:partnership|collaboration|arrangement|model)\b/.test(t)
     || /\b(?:consultan(?:t|cy)|retainer|profit[-\s]shar(?:e|ing)|manage your (?:ads|marketing|store|campaigns))\b/.test(t);
-  return refusesProgramme || otherArrangement || detectServicePitch(text) || detectVolumePitch(text);
+  return refusesProgramme(text) || otherArrangement || detectServicePitch(text) || detectVolumePitch(text);
 }
 
 /** Detects a REQUEST to move the conversation OFF email to another channel
@@ -428,35 +447,25 @@ Active Paw Partnerships`;
 const EARNED_TIERS_PARAGRAPH =
 `One thing worth being clear on, since you raised commission terms: every partnership starts at our standard rate - ${STANDARD_COMMISSION_PCT}% of the goods value of each paid order tracked to you, that is the price of the items before your code's discount and not counting shipping. We do not negotiate rates against promised volume, but rates are earned on delivered volume: after your first ${TIER_REVIEW_ORDERS} tracked orders in a 30-day window we review your tier, and consistent performers earn up to ${TIER_MAX_PCT}%. Your tracked results do the negotiating for you.`;
 
-// Service pitches (growth, marketing, SEO, CRO, content, ads, "we will bring
-// you sales"). Owner rule 2026-09-17, replacing the 2026-09-04 hard decline
-// ("we keep development, listings and marketing in-house"): "we are receiving
-// too many offers on their services and we are just declining them blankly. I
-// want to filter these services on who can actually deliver ... by starting
-// with our affiliate discount code. This is the only way for us to decide who
-// can really deliver against those who are just promising unproven
-// strategies." So the reply FILTERS instead of refusing: it says we receive a
-// lot of offers, that promised results cannot be checked in advance, and that
-// everyone starts with their own code so tracked orders decide. It states the
-// rate (owner ruling 2026-08-07) and carries the apply link (rule 2026-08-14).
-// It promises a further CONVERSATION on delivered results, never a contract or
-// a rate. Store, admin and collaborator access is still never granted; that
-// lives in the agent stance, since this body no longer argues policy at all.
-const SERVICE_PROVE_FIRST_BODY =
-`Thank you for reaching out, and for taking the time to look at Active Paw.
-
-We will be straight with you about where we are: we receive a lot of offers to grow the store, and most of them promise results we have no way to check in advance. So we no longer take anyone on the strength of a proposal. Everyone who wants to work with us starts the same way, with their own Active Paw affiliate discount code, and the tracked orders it brings in are what tell us who can actually deliver.
-
-Your code is set up through our partner page: ${AFFILIATE_APPLY_URL}
-
-It takes a few minutes, and your tracked orders and commission live in one place from then on. ${COMMISSION_COMPUTATION_SENTENCE} ${COMMISSION_TIERS_SENTENCE}
-
-Two things we should say up front so nobody wastes time. We do not give store, admin, collaborator or staff access to anyone outside the team, and that will not change; the code trial needs none of it. And changes to the store itself, from the theme and listings to apps and ad accounts, stay with our own team, so we do not review proposals, audits or sample work. What we can measure is demand: if your strategy brings customers, your code will show it.
-
-That track record is what opens any further conversation with us. If a tracked trial is not how you work, no reply is needed, and we wish you every success.
-
-Best Regards,
-Active Paw Partnerships`;
+// Service pitches (growth, marketing, SEO, CRO, content, ads, "we will bring you
+// sales"). Owner rule 2026-09-17 (prove-first) stopped the blank decline: the
+// affiliate discount code is how a seller can show what they deliver. Owner
+// decision 2026-12-31 made it short: the 317-word body was discarded twice in
+// December and cut by hand to 74 words once, and this is close to that hand-cut
+// text. One friendly "not at the moment", then the code and its link. The rate,
+// the access boundary and the email-only answer ride along only when the sender
+// raised them; the application page carries the full terms.
+const SERVICE_ANSWER =
+  'Thank you for reaching out. We are not taking on proposals or outside services at the moment, but the door is not closed.';
+const SERVICE_CODE_ROUTE =
+  `The way to start with us is your own affiliate discount code: if your idea brings customers, your code will show it. You can apply here: ${AFFILIATE_APPLY_URL}`;
+const ACCESS_BOUNDARY =
+  'We do not give store, admin, collaborator or staff access to anyone outside the team, and the code needs none of it.';
+const KEEP_TO_EMAIL_SENTENCE =
+  'We keep these conversations on email, so we are not able to use WhatsApp or Telegram.';
+/** Our commission in two short sentences. */
+const COMMISSION_SHORT =
+  `You earn ${STANDARD_COMMISSION_PCT}% of the goods value of every paid order placed with your code. After your first ${TIER_REVIEW_ORDERS} tracked orders in a 30-day window we review your rate, up to ${TIER_MAX_PCT}%.`;
 
 // Access requests (owner follow-up 2026-09-17: "some of them need access to
 // the admin/sub-admin account, which I will never approve"). An applicant who
@@ -570,22 +579,22 @@ const MARKETING_OPTIN_ASK =
 // may sit on bespoke terms, and draftAcceptedPartnerReply feeds their own
 // voucher's commission_pct as grounding. Telling them they earn the standard
 // rate would be wrong for them specifically.
+//
+// 2026-12-31 (owner decision after the December audit): it reaches a prompt only
+// when the sender asked about the programme (programme.ts), and it no longer
+// carries copies of the service-offer and supplier rules, which live in the
+// shared scaffolding. The copies outvoted "answer only what they asked".
 export const PARTNERSHIP_STANCE =
-  'PARTNERSHIP POLICY. Apply this whenever the sender asks about partnering, collaborating, working together, promoting us, bringing us orders, traffic or sales, or what commission, percentage, rate or cut we offer - including when they propose a figure of their own, and including when they ask only vaguely ("I have a collaboration idea"). '
-  + 'The affiliate programme is the ONLY partnership Active Paw offers at the moment. There is no other collaboration, agency, reseller, marketing, or commission arrangement, and no bespoke deals. Say that plainly: the point is that ONE programme IS open to them, never that we have nothing. '
-  + `Anyone can apply, and the application is at ${AFFILIATE_APPLY_URL} - it takes a few minutes and asks where they would promote us and a little about their audience. `
-  + `ALWAYS state the commission in figures, do not just point at the page: partners earn ${STANDARD_COMMISSION_PCT}% of the goods value of every paid order placed with their own discount code (the price of the items before their code's discount, not counting shipping), rising to ${TIER_MAX_PCT}% after their first ${TIER_REVIEW_ORDERS} tracked orders in a 30-day window. `
-  + 'Never agree a different rate and never negotiate against promised sales, orders or traffic: the same terms apply to everyone and a higher rate is earned on delivered results. If they propose their own percentage, answer with ours rather than haggling. '
-  + 'A question about partnering or commission is an ANSWERABLE QUESTION, not a sales pitch to decline. '
-  // Owner rule 2026-09-17 (prove-first), replacing "only an offer to SELL US a
-  // service is declined, and even then do not mention the affiliate programme":
-  // 29 vendors in 30 days got a blank "not something we are looking into". The
-  // code trial is now the filter for every service offer; a goods supplier is
-  // thanked for the listing and nothing more.
-  + 'SERVICE OFFERS (prove-first rule): an offer to SELL US a growth, marketing, SEO, ads, CRO, content, video, email, store-optimisation, listing or virtual-assistant service, or to bring us sales by any method, is neither declined nor accepted. Answer it with the filter: we receive a lot of offers like this and cannot tell promised results from real ones in advance, so everyone who wants to work with us starts with their own affiliate discount code, and the tracked orders it brings in decide who we take further. Give the link and the figures above. Do not book calls, ask for proposals or audits, accept a free sample of their work, or agree any other arrangement, and never say it is "not something we are looking into". '
-  + 'GOODS SUPPLIERS: someone offering to SUPPLY US products, materials or packaging, or warehousing, fulfilment or logistics services, is neither declined nor sent to the programme. Thank them for what they offered, say they are welcome to email their catalogue or product information, ask for their website or online store link and, for goods or packaging only, whether they offer dropshipping, say we keep supplier details on file for reference, and commit to nothing: no order, no meeting, no next step. '
+  'PARTNERSHIP POLICY, for a question about partnering, collaborating, promoting us, bringing us orders, traffic or sales, or our commission, percentage or rate. '
+  + 'Answer the question they asked in the first sentence; if they name a percentage above ours, that sentence says we cannot agree it. '
+  + 'The affiliate programme is the ONLY partnership Active Paw offers at the moment, and it is open to anyone: never say or imply that we have nothing. '
+  + `ALWAYS state the commission in figures, in one short sentence: partners earn ${STANDARD_COMMISSION_PCT}% of the goods value of every paid order placed with their own affiliate discount code, and after their first ${TIER_REVIEW_ORDERS} tracked orders in a 30-day window we review the rate, up to ${TIER_MAX_PCT}%. `
+  + 'Only if they ask how it is worked out, add that it is the price of the items before the code\'s discount, not counting shipping. '
+  + `Give the application link once: ${AFFILIATE_APPLY_URL}. It takes a few minutes. `
+  + 'Never agree a different rate and never negotiate against promised sales, orders or traffic: the same terms apply to everyone and a higher rate is earned on delivered results. '
+  + 'Do not book calls, ask for proposals or accept a sample of their work. '
   + 'Store, admin or collaborator access is never granted to anyone outside the team, whatever they offer. '
-  + 'CONVERSATION FLOW: if we already sent them a general decline earlier in this thread and they have now asked a concrete partnership or commission question, ANSWER THE NEW QUESTION with the facts above. Do not simply repeat the earlier decline, which reads as ignoring them.';
+  + 'CONVERSATION FLOW: if we already sent them a general decline earlier in this thread and they have now asked a concrete partnership or commission question, ANSWER THE NEW QUESTION with the facts above; do not simply repeat the earlier decline, which reads as ignoring them. What we have already described is not described again: answer only what is new.';
 
 // signup_page mode (owner policy 2026-07-18): new partnership approaches are
 // pointed at the self-serve application page instead of the email screening
@@ -600,14 +609,14 @@ export const PARTNERSHIP_STANCE =
 // sender can learn the rate. It also now says plainly that this is the ONLY
 // partnership on offer, because "we are not taking partnerships" was being
 // inferred from a reply that merely failed to mention one.
+// 2026-12-31: cut from 174 words to about 70; the apply page renders the full
+// computation, tier and timing terms from the same constants.
 const SIGNUP_INVITE_BODY =
 `Thank you for your interest in partnering with Active Paw.
 
-Our affiliate programme is the only partnership we run at the moment, and it is open to anyone. Applications go through our partner page: ${AFFILIATE_APPLY_URL}
+Our affiliate programme is the only partnership we run at the moment, and it is open to anyone. ${COMMISSION_SHORT}
 
-It only takes a few minutes - tell us where you would promote Active Paw and a little about your audience. If it is a fit, your personal discount code is set up from there, and your tracked orders and commission all live in one place.
-
-So you know the terms up front: ${COMMISSION_COMPUTATION_SENTENCE} ${COMMISSION_TIERS_SENTENCE}
+The application takes a few minutes: ${AFFILIATE_APPLY_URL}
 
 We look forward to seeing your application.
 
@@ -620,13 +629,11 @@ Active Paw Partnerships`;
 // on 3%?"), which otherwise simply gets asked again. Only for a figure ABOVE
 // ours (detectRateAboveStandard, owner ruling 2026-09-29).
 const SIGNUP_RATE_PARAGRAPH =
-`On the rate you suggested: we do not negotiate commission against promised orders or sales, so the terms above are the terms for everyone. A higher rate is earned on results you have actually delivered, never agreed in advance.`;
+`On the rate you suggested: we do not negotiate commission against promised orders or sales. A higher rate is earned on results you have actually delivered.`;
 
 // Answers a request to move to WhatsApp/Telegram in the SAME reply, rather than
 // leaving half the message unanswered. Deliberately not a decline of the person:
-// it keeps the record on email and points at the page as the way forward.
-const SIGNUP_KEEP_TO_EMAIL_PARAGRAPH =
-`On moving the conversation elsewhere: we keep partnership discussions on email so there is a clear record for both sides, so we are not able to use WhatsApp or Telegram. The application page is the quickest way forward, and you are very welcome to reply here at any time.`;
+// it keeps the record on email. The sentence is KEEP_TO_EMAIL_SENTENCE above.
 
 const FORM_INVITE_BODY =
 `Thank you - this looks like a great potential fit, and we'd love to take it further.
@@ -738,21 +745,28 @@ export function buildQualifyingEmail(
   return applySalutation(body, name);
 }
 export function buildPartnershipDecline(name: string | null): string { return applySalutation(DECLINE_BODY, name); }
-/** Both optional paragraphs are anchored BEFORE the sign-off (same technique as
- * buildQualifyingEmail's ladder) so the invite never ends mid-thought. */
+/** The rate they asked for is answered first (2026-12-31), then the programme;
+ * the email-only answer sits before the closing line. */
 export function buildSignupInvite(
   name: string | null, opts: { rateAbove?: boolean; offPlatform?: boolean } = {}
 ): string {
-  const extras = [
-    opts.rateAbove ? SIGNUP_RATE_PARAGRAPH : null,
-    opts.offPlatform ? SIGNUP_KEEP_TO_EMAIL_PARAGRAPH : null,
-  ].filter((p): p is string => p !== null);
-  const body = extras.length === 0
-    ? SIGNUP_INVITE_BODY
-    : SIGNUP_INVITE_BODY.replace('\n\nWe look forward', `\n\n${extras.join('\n\n')}\n\nWe look forward`);
+  let body = SIGNUP_INVITE_BODY;
+  if (opts.rateAbove) body = body.replace('\n\nOur affiliate programme', `\n\n${SIGNUP_RATE_PARAGRAPH}\n\nOur affiliate programme`);
+  if (opts.offPlatform) body = body.replace('\n\nWe look forward', `\n\n${KEEP_TO_EMAIL_SENTENCE}\n\nWe look forward`);
   return applySalutation(body, name);
 }
-export function buildServiceProveFirst(name: string | null): string { return applySalutation(SERVICE_PROVE_FIRST_BODY, name); }
+/** What the sender raised, so the short service answer covers it and nothing else. */
+export interface ServiceAnswerOpts { rateAbove?: boolean; commission?: boolean; access?: boolean; offPlatform?: boolean }
+export function buildServiceProveFirst(name: string | null, opts: ServiceAnswerOpts = {}): string {
+  const paragraphs = [
+    SERVICE_ANSWER,
+    opts.rateAbove ? SIGNUP_RATE_PARAGRAPH : '',
+    opts.commission ? `${SERVICE_CODE_ROUTE}\n\n${COMMISSION_SHORT}` : SERVICE_CODE_ROUTE,
+    [opts.access ? ACCESS_BOUNDARY : '', opts.offPlatform ? KEEP_TO_EMAIL_SENTENCE : ''].filter(Boolean).join(' '),
+    'Best Regards,\nActive Paw Partnerships',
+  ];
+  return applySalutation(paragraphs.filter(Boolean).join('\n\n'), name);
+}
 export function buildSupplierAck(name: string | null, opts: { filesHeld?: boolean; linkOnFile?: boolean; dropshipKnown?: boolean } = {}): string {
   return applySalutation(supplierAckBody(opts.filesHeld === true, opts.linkOnFile === true, opts.dropshipKnown === true), name);
 }
@@ -837,9 +851,7 @@ ${SIGNOFF_PARTNERSHIPS}`,
 
 ${SIGNOFF_PARTNERSHIPS}`,
   service_prove_first:
-`Thanks for coming back to us. Our position is the same: with the number of offers we receive, a tracked trial is the only way we can tell who can deliver, so every partnership starts with your own discount code from our partner page: ${AFFILIATE_APPLY_URL}
-
-If the results are there, that is what we talk about next.
+`Thanks for coming back to us. Our answer is the same for now. If your idea can deliver customers, a tracked discount code is the way to show it: ${AFFILIATE_APPLY_URL}
 
 ${SIGNOFF_PARTNERSHIPS}`,
   operations_decline:
@@ -1319,7 +1331,9 @@ export async function maybePartnershipDraft(
   // on any creator signal - when in doubt, the funnel. First touch only.
   // Always HITL: the owner validates this template on live traffic first.
   if (!applicant && (servicePitch || readerMarketer)) {
-    const touched = await insertTouched('service_prove_first', buildServiceProveFirst(name));
+    const touched = await insertTouched('service_prove_first', buildServiceProveFirst(name, {
+      rateAbove: detectRateAboveStandard(latestNewText), commission: asksCommission(latestNewText), access: accessRequestNow, offPlatform: offPlatformNow,
+    }));
 
     if ('exhausted' in touched) return onExhausted();
 

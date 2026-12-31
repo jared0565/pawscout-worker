@@ -33,7 +33,8 @@ export const SUPPLIER_PROMPT =
 // are noted and kept. No catalogue invitation, no questions, nothing on files.
 export const OFF_NICHE_SUPPLIER_PROMPT =
   'This sender offers goods or services outside our range (dog and cat products). Write one or two short sentences after the opener: say we have noted their details and keep them on file for future reference. ' +
-  'Answer a direct question only from the store facts. Do not invite a catalogue or any file, do not ask for links, do not ask about dropshipping, do not mention files, and promise nothing.';
+  'If they ask what we need or whether we want it, say in a friendly way that we have no need for it at the moment, naming it in a word or two (for example "caps or hats"); never answer that with the privacy reply. ' +
+  'Answer any other direct question only from the store facts. Do not invite a catalogue or any file, do not ask for links, do not ask about dropshipping, do not mention files, and promise nothing.';
 
 /** True when the supplier grounding says the register files this sender off-niche. */
 export function isOffNicheGrounding(g: Grounding): boolean {

@@ -74,25 +74,16 @@ const AMJAD_PITCH = 'I would love the opportunity to demonstrate what I can brin
 const SALMAN_PITCH = 'I am reaching out as a freelancer because I see the vision behind what you are building. With my 3+ years experience in the e-commerce ecosystem, I know I can change the current trajectory of your brands revenue structure in under 3 months of consistent marketing and optimization. Let me know your availability for a meeting.';
 const SAMLARRY_PITCH = 'Your store caught my attention because it can generate at least 25 sales per week. If I am able to consistently generate 15 sales per week for your store, would you be open to paying me a commission?';
 
-// Owner rule 2026-09-17 (prove-first): the stance every drafting agent shares
-// answers a service offer with the code trial instead of declining it, and
-// thanks a goods supplier for the listing instead of declining them.
-describe('partnership stance: prove-first', () => {
-  it('answers a service offer with the code trial, never a decline, and thanks a goods supplier', () => {
+// 2026-12-31: the stance is only about the programme. The service-offer and
+// supplier rules it used to repeat live once, in the shared scaffolding
+// (tests/agents/scaffolding.test.ts and tests/inbox-answer-first.test.ts).
+describe('partnership stance: the programme only', () => {
+  it('starts everyone with their own code, grants no access, and carries no other rule', () => {
     expect(PARTNERSHIP_STANCE).not.toMatch(/do not mention the affiliate programme/i);
     expect(PARTNERSHIP_STANCE).not.toMatch(/is declined/i);
-    expect(PARTNERSHIP_STANCE).toContain('starts with their own affiliate discount code');
-    expect(PARTNERSHIP_STANCE).toContain('GOODS SUPPLIERS');
-    expect(PARTNERSHIP_STANCE).toContain('on file for reference');
+    expect(PARTNERSHIP_STANCE).toContain('with their own affiliate discount code');
     expect(PARTNERSHIP_STANCE).toContain('never granted');
-  });
-
-  // Fix round 1 (2026-09-27): warehousing, fulfilment and logistics suppliers
-  // do not dropship goods themselves, so the dropshipping question is scoped
-  // to goods and packaging suppliers only, matching src/inbox/agents/supplier.ts
-  // and the reviser text in draft-quality.ts.
-  it('scopes the dropshipping question to goods or packaging suppliers only', () => {
-    expect(PARTNERSHIP_STANCE).toContain('for goods or packaging only');
+    expect(PARTNERSHIP_STANCE).not.toMatch(/SERVICE OFFERS|GOODS SUPPLIERS/);
   });
 });
 
@@ -197,7 +188,7 @@ describe('maybePartnershipDraft pitch routing (live default funnel_voucher)', ()
     expect(r).not.toBeNull();
     expect((r as { send: boolean }).send).toBe(false); // HITL
     const draft = await s.getPendingDraft(tid);
-    expect(draft!.body_text).toMatch(/who can actually deliver/i);
+    expect(draft!.body_text).toMatch(/your code will show it/i);
     expect(draft!.body_text).toContain(AFFILIATE_APPLY_URL);
     expect(draft!.body_text).not.toMatch(/in-house|settled policy/i);
     expect(draft!.body_text).not.toMatch(/where would you promote/i);
@@ -360,7 +351,7 @@ describe('access requests', () => {
     const r = await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch);
     expect(r).not.toBeNull();
     const draft = await s.getPendingDraft(tid);
-    expect(draft!.body_text).toMatch(/who can actually deliver/i);
+    expect(draft!.body_text).toMatch(/your code will show it/i);
     expect(draft!.body_text).toMatch(/do not give store, admin, collaborator or staff access/i);
     expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
   });
@@ -407,7 +398,7 @@ describe('pitch on-ramp (contact@ + category other, after a bait opener)', () =>
     expect(r).not.toBeNull();
     expect((r as { send: boolean }).send).toBe(false); // HITL
     const draft = await s.getPendingDraft(tid);
-    expect(draft!.body_text).toMatch(/who can actually deliver/i);
+    expect(draft!.body_text).toMatch(/your code will show it/i);
     expect(draft!.body_text).not.toMatch(/in-house/i);
     expect(draft!.body_text).not.toMatch(/where would you promote/i);
     expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');

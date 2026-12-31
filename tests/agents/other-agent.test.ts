@@ -30,18 +30,15 @@ describe('otherAgent', () => {
     expect(p).toContain('Is your store ready for order?');
   });
 
-  // Owner rule 2026-09-17 (prove-first): "we are receiving too many offers on
-  // their services and we are just declining them blankly". A service offer
-  // made IN the message text is no longer declined: it is answered with the
-  // filter (everyone starts with their own affiliate discount code, tracked
-  // orders decide). A goods supplier is thanked for the listing, not declined.
-  it('answers a service offer with the prove-first filter and thanks a goods supplier, never a blank decline', () => {
+  // Owner rule 2026-09-17: a service offer is never declined blankly, and a goods
+  // supplier is thanked for the listing. Since 2026-12-31 the service-offer rule
+  // is stated once, in the shared scaffolding, and not repeated here.
+  it('leaves the service-offer rule to the scaffolding and thanks a goods supplier, never a blank decline', () => {
     const p = otherAgent.promptFragment({} as any);
     expect(p).not.toContain('Decline brief, WARM and gracious');
     expect(p).not.toContain('You decline ONLY when');
-    expect(p).toContain('SERVICE OFFERS');
+    expect(p).not.toContain('SERVICE OFFERS');
     expect(p).toContain('GOODS SUPPLIERS');
-    expect(p).toContain('starts with their own affiliate discount code');
     expect(p).toMatch(/welcome to email/i);
     expect(p).toMatch(/website or online store link/i);
   });

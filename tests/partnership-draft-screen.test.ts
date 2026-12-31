@@ -164,8 +164,9 @@ describe('partnership first-touch, signup_page mode (owner policy 2026-07-18: se
     expect(r).not.toBeNull();
     const draft = await s.getPendingDraft(tid);
     // The filter, not a refusal of the service they pitched...
-    expect(draft!.body_text).toMatch(/receive a lot of offers/i);
-    expect(draft!.body_text).toMatch(/who can actually deliver/i);
+    // (2026-12-31: one short "not at the moment", then the code that can show it.)
+    expect(draft!.body_text).toMatch(/not taking on proposals or outside services at the moment/i);
+    expect(draft!.body_text).toMatch(/your code will show it/i);
     expect(draft!.body_text).not.toMatch(/in-house|settled policy/);
     expect(draft!.body_text).not.toMatch(/great (?:potential )?fit|look forward to seeing your application/i);
     // ...actionable rather than a promise to send details later.

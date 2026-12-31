@@ -9,7 +9,7 @@ import { draftReply, renderReplyHtml, applyFooter, stripTrailingSignoff, sanitiz
 import { threadFilesFor, threadFilesOrNull, contactFilesFor } from './attachments';
 import { autoSendDecision, mentionsMoney, withExtraHolds } from './autosend';
 import { sendReply } from './send';
-import { maybePartnershipDraft, detectPartnershipAsk, AFFILIATE_APPLY_URL } from './partnership';
+import { maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, AFFILIATE_APPLY_URL } from './partnership';
 import { maybeAlertOwner } from './alert';
 import { proposeInvoice } from './propose-invoice';
 import { adminForShop } from './invoice-routes';
@@ -19,7 +19,8 @@ import { createDraftOrder } from '../shopify-drafts';
 import { sendInvoice } from './send-invoice';
 import { hasScope } from './scopes';
 import { stripQuotedReply } from './quote';
-import { repeatsPriorOutbound, outboundBodies } from './repeat';
+import { repeatsPriorOutbound, outboundBodies, PROTECTED_CATEGORIES } from './repeat';
+import { programmeLevel } from './programme';
 import { recallAnswers, ensureAnswerBackfill } from './answer-memory';
 import { agentFor } from './agents/registry';
 import { supplierTouchOf, withSupplierTouch, SUPPLIER_CLOSE_TEMPLATE } from './agents/supplier';
@@ -28,7 +29,7 @@ import type { AgentContext, CategoryAgent, Department, Grounding } from './agent
 import type { ThreadRow, InvoiceLineItem, DraftMeta } from './types';
 import { CjClient, CjTokenManager, cjFetchFromEnv } from '../cj';
 import { readThread, isSupplierRole, type ThreadReading } from './thread-read';
-import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed } from './draft-quality';
+import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed, mentionsProgramme } from './draft-quality';
 import { openBatchHasNoNewWords } from './contentless';
 import { Vault } from '../vault';
 import { runSupplierBackfillStep } from './supplier-backfill';
@@ -398,6 +399,17 @@ export async function composeDraftForThread(
       await store.setThreadStatus(thread.id, 'awaiting_customer');
       return { noReply: true };
     }
+    // A first message that is only a greeting (owner decision 2026-12-31): a
+    // supplier's Christmas card was answered with the affiliate programme. Every
+    // signal must agree that it asks nothing and offers nothing, and a customer, a
+    // customer lane or a message with a file is always drafted. It waits in the
+    // console, where Draft anyway still drafts.
+    if (!opts.force && !weReplied && !reading.replyNeeded && !reading.openAsks.length && !reading.offered
+        && reading.senderRole !== 'customer' && filesRead !== null && !files.length
+        && !(PROTECTED_CATEGORIES as readonly string[]).includes(thread.primary_category ?? '')) {
+      await store.setThreadStatus(thread.id, 'awaiting_customer');
+      return { noReply: true };
+    }
     // Owner ruling 2026-09-28: only these lanes are re-routed. A lane that
     // already names a customer need (a lead, an order, a complaint) keeps its
     // lane and its agent even when the reader says supplier; the register
@@ -505,8 +517,14 @@ export async function composeDraftForThread(
   // Grounding gets the INBOUND-ONLY `conversation`: deriveDestinationCountry
   // (product/shipping agents) reads ctx.conversation, and our own outbound text
   // ("...to the UK", "activepaw.co.uk") would corrupt the destination it infers.
+  // How much this reply may say about the affiliate programme (owner decision
+  // 2026-12-31): one answer for the prompt, the gate and the final clean-up.
+  const programme = programmeLevel({
+    reading, openText: latestInbound, introduced: countProgrammeIntroductions(got.messages) > 0,
+    affiliateLane: agent.category === 'affiliate',
+  });
   const ctx: AgentContext = {
-    store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,
+    programme, store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,
     contactEmail: t.contact_email, customerName: contact?.name ?? null,
     productQuery: reading?.productQuery ?? null, llm, reading,
   };
@@ -553,7 +571,9 @@ export async function composeDraftForThread(
   const draft = await draftReply(llm, store, cfg, {
     agent, grounding, subject: t.subject ?? '', conversation: transcript, latestMessage: latestInbound,
     customerName: greetAs, customerEmail: t.contact_email, recall,
-    priorOutbound: outboundBodies(got.messages), admin, reading, files: fileCtx, supplierRow, contactOutbound
+    priorOutbound: outboundBodies(got.messages), admin, reading, files: fileCtx, supplierRow, contactOutbound,
+    // The supplier lane never mentions the programme and has its own check for it.
+    programme: supplierLane ? undefined : programme
   });
   if (!draft) return null; // degrade: retry next sweep
 
@@ -587,6 +607,10 @@ export async function composeDraftForThread(
   const held = withExtraHolds(decision, [
     ...(supplierHold ? ['supplier_commitment'] : []),
     ...(grounding.holdReason ? [grounding.holdReason] : []),
+    // Still not answered, or still pitching the programme, after the revisions
+    // and the clean-up (owner decision 2026-12-31).
+    ...(draft.unanswered?.length ? ['question_unanswered'] : []),
+    ...(!supplierLane && programme === 'none' && mentionsProgramme(draft.bodyText) ? ['programme_not_asked'] : []),
     // A reply still claiming a file we never held, or (supplier lane) still
     // asking for one they already sent, after the revisions (design section 6).
     ...fileHoldReasons(draft.bodyText, fileCtx, agent.category === 'supplier'),
