@@ -18,7 +18,8 @@ import { deleteAtSupplier } from './order-supplier-delete';
 //      cancelled from here;
 //   4. mark on the row that the cancel is going out, then send it, once;
 //   5. read the order back until Shopify shows it cancelled AND refunded in
-//      full. Only then is it called declined.
+//      full. Only then is it called declined. A refund that Shopify shows as
+//      pending is on its way: the order waits for it, for days if need be.
 //
 // The cancel refunds the customer in full and cannot be taken back, so every
 // doubt ends on the side of sending nothing: an answer PawScout cannot read is
@@ -26,7 +27,7 @@ import { deleteAtSupplier } from './order-supplier-delete';
 // never sent again.
 //
 // The state is on the order row (decline_started_at, cancel_sent_at, the
-// claim), so a run that dies part way is picked up by the next one, and no
+// claim, the refund-pending reason), so a run that dies part way is picked up by the next one, and no
 // step depends on a trail line having been written.
 //
 // Nothing personal is written: a trail line and a hold reason carry fixed
@@ -36,6 +37,12 @@ import { deleteAtSupplier } from './order-supplier-delete';
 export const DECLINE_FROM: readonly OrderRow['status'][] = ['queued', 'held', 'error'];
 export const DECLINE_CLAIM_MS = 2 * 60_000;
 export const DECLINE_GIVE_UP_MS = 60 * 60_000;
+/** How long a pending refund is waited for, from when the cancel was sent.
+ *  Shopify says up to 2 business days (help page "Refunds" for Shopify
+ *  Payments, read 2026-12-31); with a weekend and public holidays in between
+ *  that can be most of a week. */
+export const REFUND_PENDING_DAYS = 7;
+export const REFUND_PENDING_GIVE_UP_MS = REFUND_PENDING_DAYS * 24 * 60 * 60_000;
 export const DECLINE_READBACKS = 3;          // at the press; an unattended run reads once
 export const DECLINE_READBACK_GAP_MS = 2_000;
 export const STOP_CJ_UNPAID = 'cancel-refund-stopped: CJ holds an unpaid order';
@@ -44,6 +51,9 @@ export const STOP_NO_ANSWER = 'cancel-refund-stopped: no answer within an hour';
 export const STOP_SHOPIFY_REFUSED = 'cancel-refund-stopped: Shopify refused the cancel';
 export const STOP_NOT_CONFIRMED = 'cancel-refund-stopped: Shopify has not shown the order cancelled';
 export const REFUND_NOT_CONFIRMED = 'refund-not-confirmed';
+/** On a `declining` row only: Shopify has shown the order cancelled with its
+ *  refund pending. No ending keeps it. */
+export const REFUND_PENDING = 'refund-pending';
 export const STAFF_NOTE = 'Cancelled and refunded in full from PawScout, on the shop owner\'s instruction.';
 export const STARTED_TEXT = 'PawScout has started the cancel and refund for this order and is working on it now. It emails you the result.';
 
@@ -291,18 +301,32 @@ async function readBack(w: Work, first: CancelState | null): Promise<DeclineOutc
     last = r.state;
   }
   const sentAt = Date.parse(w.cancelSentAt ?? '');
-  if (Number.isFinite(sentAt) && w.now() - sentAt < DECLINE_GIVE_UP_MS) return wait(w, 'Shopify has not confirmed the cancel yet');
+  const sentAgo = Number.isFinite(sentAt) ? w.now() - sentAt : Infinity;
+  const pending = !!last?.cancelledAt && last.refundPending > 0;
+  const wasPending = reasonsOf(w.row).includes(REFUND_PENDING);
 
-  // An hour after the cancel was sent, by what Shopify showed in this call.
+  // Cancelled, and the refund is on its way: neither finished nor failed.
+  if (last && pending && sentAgo < REFUND_PENDING_GIVE_UP_MS) return refundOnItsWay(w, last, wasPending);
+  // Over days of reads one will fail. The row remembers that Shopify showed
+  // the order cancelled, so that is a wait, and never puts the button back.
+  if (!last && wasPending) {
+    if (sentAgo < REFUND_PENDING_GIVE_UP_MS) return wait(w, 'Shopify did not answer');
+    return endUnconfirmed(w,
+      `Shopify showed this order cancelled with its refund pending, but could not be read ${REFUND_PENDING_DAYS} days after the cancel was sent, so PawScout does not know whether the refund was completed. Check the refund in Shopify.`,
+      'cancelled; refund pending when last read; Shopify could not be read');
+  }
+  if (sentAgo < DECLINE_GIVE_UP_MS) return wait(w, 'Shopify has not confirmed the cancel yet');
+
+  // An hour or more after the cancel was sent, by what Shopify showed in this call.
   if (last?.cancelledAt) {
     const fin = statusWord(last.financialStatus ?? '');
     const owed = money(last.currency, last.netPaid);
-    const text = `Shopify shows this order cancelled, but its refund is not complete an hour later (${fin}, ${owed} not refunded). Check the refund in Shopify.`;
-    return endTelling(w,
-      (since) => ({ subject: `Order ${w.name} was cancelled, but its refund could not be confirmed`, text: `${text}${deletedNote(since)} PawScout has stopped checking this order. Order in Shopify: ${w.link}` }),
-      () => w.deps.store.endDecline(w.id, w.claim, 'cancelled', ['shopify-cancelled', REFUND_NOT_CONFIRMED], w.iso()),
-      ['decline-unconfirmed', `cancelled; ${fin}; net paid ${owed}`],
-      { state: 'stopped', text });
+    const [what, mark] = pending ? [`is still pending ${REFUND_PENDING_DAYS} days after the cancel was sent`, 'refund pending; ']
+      : last.refundFailed ? ['failed', 'refund failed; ']
+      : ['is not complete an hour or more after the cancel was sent', ''];
+    return endUnconfirmed(w,
+      `Shopify shows this order cancelled, but its refund ${what} (${fin}, ${owed} not refunded). Check the refund in Shopify.`,
+      `cancelled; ${mark}${fin}; net paid ${owed}`);
   }
   // The owner is told only what was read. No read that worked in this call
   // means PawScout does not know, and says that.
@@ -313,7 +337,31 @@ async function readBack(w: Work, first: CancelState | null): Promise<DeclineOutc
   return stop(w, STOP_NOT_CONFIRMED, `Shopify has not shown this order as cancelled an hour after the cancel was sent. ${refundShown} Look at the order in Shopify, or press Cancel and refund again.`);
 }
 
+/** Shopify shows the order cancelled and its refund pending. The first time,
+ *  the row is marked and the owner is told: on the screen at the press, by one
+ *  email from the 15 minute run. After that it is a plain wait. */
+async function refundOnItsWay(w: Work, s: CancelState, marked: boolean): Promise<DeclineOutcome> {
+  const phrase = 'Shopify shows the refund pending';
+  const text = `Order ${w.name} is cancelled in Shopify and its refund of ${money(s.currency, s.refundPending)} is on its way. Shopify can show a refund as pending for up to 2 business days. PawScout reads the order again on each 15 minute run and emails you when the refund is complete, if it fails, or if it is still pending after ${REFUND_PENDING_DAYS} days.`;
+  if (marked) return wait(w, phrase, text);
+  return endMaybeTelling(w,
+    w.attended ? null : (since) => ({ subject: `Order ${w.name} was cancelled, and its refund is on its way`, text: `${text}${deletedNote(since)} Order in Shopify: ${w.link}` }),
+    () => w.deps.store.markRefundPending(w.id, w.claim, [...reasonsOf(w.row), REFUND_PENDING], w.iso()),
+    ['decline-waiting', phrase],
+    { state: 'waiting', text });
+}
+
 // ---- the endings -----------------------------------------------------------
+
+/** Cancelled, but PawScout could not see the refund completed: it stops
+ *  checking, and the owner is always emailed. */
+async function endUnconfirmed(w: Work, text: string, detail: string): Promise<DeclineOutcome> {
+  return endTelling(w,
+    (since) => ({ subject: `Order ${w.name} was cancelled, but its refund could not be confirmed`, text: `${text}${deletedNote(since)} PawScout has stopped checking this order. Order in Shopify: ${w.link}` }),
+    () => w.deps.store.endDecline(w.id, w.claim, 'cancelled', ['shopify-cancelled', REFUND_NOT_CONFIRMED], w.iso()),
+    ['decline-unconfirmed', detail],
+    { state: 'stopped', text });
+}
 
 /** Cancelled and refunded in full, read back from Shopify: the only way an
  *  order is ever called declined. The owner is always emailed. */
@@ -358,7 +406,7 @@ async function endAlreadyCancelled(w: Work): Promise<DeclineOutcome> {
  *  stop emails the owner; an attended one does not, because the owner is
  *  reading the answer. STOP_NOT_CONFIRMED always emails. */
 async function stop(w: Work, reason: string, text: string, o: { detail?: string; emailText?: string } = {}): Promise<DeclineOutcome> {
-  const kept = reasonsOf(w.row).filter((r) => !r.startsWith('cancel-refund-stopped') && !r.startsWith('awaiting-payment:') && r !== reason);
+  const kept = reasonsOf(w.row).filter((r) => !r.startsWith('cancel-refund-stopped') && !r.startsWith('awaiting-payment:') && r !== REFUND_PENDING && r !== reason);
   const mail = o.emailText ?? text;
   const alert = reason === STOP_NOT_CONFIRMED
     ? (since: OrderEventRow[]) => ({ subject: `Order ${w.name}: the cancel and refund could not be confirmed`, text: `${mail}${deletedNote(since)} Order in Shopify: ${w.link}` })
@@ -410,8 +458,8 @@ async function endTelling(
 /** WAIT: the order stays 'declining' and a later run goes on. The trail gets
  *  the phrase once, not on every run. The sentence is chosen by the row, not
  *  by the step, so a wait after the cancel went out never says that nothing
- *  was cancelled. */
-async function wait(w: Work, phrase: string): Promise<DeclineOutcome> {
+ *  was cancelled. `text`, when given, is that sentence. */
+async function wait(w: Work, phrase: string, text?: string): Promise<DeclineOutcome> {
   const since = await sinceStart(w);
   let newest: OrderEventRow | undefined;
   for (let i = since.length - 1; i >= 0 && !newest; i--) if (since[i].kind.startsWith('decline-')) newest = since[i];
@@ -420,9 +468,9 @@ async function wait(w: Work, phrase: string): Promise<DeclineOutcome> {
   }
   return {
     state: 'waiting',
-    text: w.cancelSentAt
+    text: text ?? (w.cancelSentAt
       ? SENT_WAIT_TEXT
-      : `Not finished: ${phrase}. Nothing has been cancelled or refunded. PawScout tries again on each 15 minute run for up to an hour, and emails you the result.`
+      : `Not finished: ${phrase}. Nothing has been cancelled or refunded. PawScout tries again on each 15 minute run for up to an hour, and emails you the result.`)
   };
 }
 

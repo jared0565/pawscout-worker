@@ -18,12 +18,16 @@ import {
 
 const SHOP = 'dec.myshopify.com';
 const T0 = Date.parse('2026-12-20T10:00:00.000Z');
-const node = (o: { cancelledAt?: string | null; fin?: string; ful?: string; net?: string; received?: string; refunded?: string } = {}) => ({ order: {
+const node = (o: { cancelledAt?: string | null; fin?: string; ful?: string; net?: string; received?: string; refunded?: string; refunds?: [string, string][] } = {}) => ({ order: {
   cancelledAt: o.cancelledAt ?? null, displayFinancialStatus: o.fin ?? 'PAID', displayFulfillmentStatus: o.ful ?? 'UNFULFILLED',
   netPaymentSet: { shopMoney: { amount: o.net ?? '24.99', currencyCode: 'GBP' } },
-  totalReceivedSet: { shopMoney: { amount: o.received ?? '24.99' } }, totalRefundedSet: { shopMoney: { amount: o.refunded ?? '0.00' } } } });
+  totalReceivedSet: { shopMoney: { amount: o.received ?? '24.99' } }, totalRefundedSet: { shopMoney: { amount: o.refunded ?? '0.00' } },
+  transactions: [{ kind: 'SALE', status: 'SUCCESS', amountSet: { shopMoney: { amount: '24.99' } } },
+    ...(o.refunds ?? []).map(([status, amount]) => ({ kind: 'REFUND', status, amountSet: { shopMoney: { amount } } }))] } });
 const OPEN = node();
 const DONE = node({ cancelledAt: '2026-12-20T10:00:05Z', fin: 'REFUNDED', net: '0.00', refunded: '24.99' });
+/** Cancelled, with its refund still on its way: Shopify goes on reading it PAID with the full net payment (#1005, 2026-12-30). */
+const PENDING = node({ cancelledAt: '2026-12-20T10:00:05Z', refunds: [['PENDING', '24.99']] });
 const ACCEPTED = { orderCancel: { job: { id: 'gid://shopify/Job/1', done: false }, orderCancelUserErrors: [] } };
 const userError = (message: string, code?: string) => ({ orderCancel: { job: null, orderCancelUserErrors: [{ field: ['orderId'], message, ...(code ? { code } : {}) }] } });
 const NONE = { held: 'none' } as const;
@@ -353,13 +357,130 @@ describe('the cancel and refund ending', () => {
     expect((await store.getOrder('D12'))!.status).toBe('declining');
     clock.t += 61 * 60_000;
     const r = await continueDecline(d, 'D12', { attended: false });
-    expect(r).toEqual({ state: 'stopped', text: 'Shopify shows this order cancelled, but its refund is not complete an hour later (PAID, GBP 24.99 not refunded). Check the refund in Shopify.' });
+    expect(r).toEqual({ state: 'stopped', text: 'Shopify shows this order cancelled, but its refund is not complete an hour or more after the cancel was sent (PAID, GBP 24.99 not refunded). Check the refund in Shopify.' });
     const row = (await store.getOrder('D12'))!;
     expect([row.status, row.hold_reasons]).toEqual(['cancelled', '["shopify-cancelled","refund-not-confirmed"]']);
     expect(sent.map((s) => s.subject)).toEqual(['Order #D12 was cancelled, but its refund could not be confirmed']);
     expect(sent[0].text).toContain('PawScout has stopped checking this order.');
     expect(await trail('D12')).toContainEqual(['decline-unconfirmed', 'cancelled; PAID; net paid GBP 24.99']);
     expect(cancels(sh.calls)).toBe(1);
+  });
+
+  // Shopify marks a card refund pending for up to 2 business days. The order
+  // is cancelled and the money is on its way, so this is neither a failure nor
+  // finished: the order waits, marked on its row, and the owner is told once.
+  describe('a refund that Shopify shows as pending', () => {
+    const HOUR = 60 * 60_000, DAY = 24 * HOUR;
+    const ON_ITS_WAY = (id: string) => `Order #${id} is cancelled in Shopify and its refund of GBP 24.99 is on its way. Shopify can show a refund as pending for up to 2 business days. PawScout reads the order again on each 15 minute run and emails you when the refund is complete, if it fails, or if it is still pending after 7 days.`;
+    const WAY_SUBJECT = (id: string) => `Order #${id} was cancelled, and its refund is on its way`;
+    const NOT_CONFIRMED = (id: string) => `Order #${id} was cancelled, but its refund could not be confirmed`;
+    const state = async (id: string) => { const r = (await store.getOrder(id))!; return [r.status, r.hold_reasons]; };
+    /** An order whose press ended with the refund pending; `later` answers every read after the press. */
+    async function pressed(id: string, later: Reply[], reasonsBefore: string[] = []) {
+      const o = await seed(id, 'held', reasonsBefore);
+      const sh = fakeAdmin([OPEN, PENDING, PENDING, PENDING, ...later]);
+      const d = deps({ admin: sh.admin, cj: fakeCj({ asks: [NONE] }).cj });
+      await startDecline(d, o);
+      const press = await continueDecline(d, id, { attended: true });
+      const run = (after: number) => { clock.t = T0 + after; return continueDecline(d, id, { attended: false }); };
+      return { press, run, sh };
+    }
+
+    it('at the press: the owner is told so on the screen, not by email, and the row is marked', async () => {
+      const { press } = await pressed('W1', [], ['on-hold']);
+      expect(press).toEqual({ state: 'waiting', text: ON_ITS_WAY('W1') });
+      expect(await state('W1')).toEqual(['declining', '["on-hold","refund-pending"]']);
+      expect((await trail('W1')).slice(-1)).toEqual([['decline-waiting', 'Shopify shows the refund pending']]);
+      expect(sent).toEqual([]);
+    });
+
+    it('seen first by the 15 minute run: the owner is emailed once, however many runs follow', async () => {
+      const o = await seed('W2', 'held');
+      const sh = fakeAdmin([OPEN, OPEN, OPEN, OPEN, PENDING]);
+      const d = deps({ admin: sh.admin, cj: fakeCj({ asks: [NONE] }).cj });
+      await startDecline(d, o);
+      expect(await continueDecline(d, 'W2', { attended: true })).toEqual({ state: 'waiting', text: SENT_TEXT });
+      for (const after of [HOUR / 4, HOUR / 2, 2 * HOUR, 2 * DAY]) {
+        clock.t = T0 + after;
+        expect((await continueDecline(d, 'W2', { attended: false })).state).toBe('waiting');
+      }
+      expect(sent).toEqual([{ subject: WAY_SUBJECT('W2'), text: `${ON_ITS_WAY('W2')} Order in Shopify: https://dec.myshopify.com/admin/orders/W2` }]);
+      expect((await trail('W2')).filter(([, v]) => v === 'Shopify shows the refund pending')).toHaveLength(1);
+      expect(cancels(sh.calls)).toBe(1);
+    });
+
+    it('is still waited for long after the hour, and is declined once Shopify shows it refunded', async () => {
+      const { run, sh } = await pressed('W3', [PENDING, DONE], ['on-hold']);
+      expect((await run(6 * DAY)).state).toBe('waiting');
+      expect(await store.hasDeclinedOrder()).toBe(false);
+      expect((await run(6 * DAY + HOUR)).state).toBe('declined');
+      expect(await state('W3')).toEqual(['declined', '[]']);
+      expect(sent.map((s) => s.subject)).toEqual(['Order #W3 was cancelled and refunded in full']);
+      expect(cancels(sh.calls)).toBe(1);
+    });
+
+    it('a read that fails days later is only a wait: the order is not held and the button does not come back', async () => {
+      const { run, sh } = await pressed('W4', [new Error('Shopify HTTP 503'), PENDING]);
+      expect((await run(2 * DAY)).state).toBe('waiting');
+      expect(await state('W4')).toEqual(['declining', '["refund-pending"]']);
+      expect((await run(2 * DAY + HOUR)).state).toBe('waiting');
+      expect(sent).toEqual([]);
+      expect(cancels(sh.calls)).toBe(1);
+    });
+
+    it('a refund that then fails is told on that run', async () => {
+      const { run } = await pressed('W5', [node({ cancelledAt: '2026-12-20T10:00:05Z', refunds: [['FAILURE', '24.99']] })]);
+      expect(await run(2 * DAY)).toEqual({ state: 'stopped', text: 'Shopify shows this order cancelled, but its refund failed (PAID, GBP 24.99 not refunded). Check the refund in Shopify.' });
+      expect(await state('W5')).toEqual(['cancelled', '["shopify-cancelled","refund-not-confirmed"]']);
+      expect(sent.map((s) => s.subject)).toEqual([NOT_CONFIRMED('W5')]);
+      expect(await trail('W5')).toContainEqual(['decline-unconfirmed', 'cancelled; refund failed; PAID; net paid GBP 24.99']);
+    });
+
+    it('a failed refund with a newer one pending is still on its way', async () => {
+      const { run } = await pressed('W6', [node({ cancelledAt: '2026-12-20T10:00:05Z', refunds: [['FAILURE', '24.99'], ['PENDING', '24.99']] })]);
+      expect((await run(2 * DAY)).state).toBe('waiting');
+      expect(sent).toEqual([]);
+    });
+
+    it('still pending after 7 days: PawScout stops checking and tells the owner', async () => {
+      const { run } = await pressed('W7', [PENDING]);
+      expect((await run(7 * DAY - HOUR / 4)).state).toBe('waiting');
+      expect(await run(7 * DAY)).toEqual({ state: 'stopped', text: 'Shopify shows this order cancelled, but its refund is still pending 7 days after the cancel was sent (PAID, GBP 24.99 not refunded). Check the refund in Shopify.' });
+      expect(await state('W7')).toEqual(['cancelled', '["shopify-cancelled","refund-not-confirmed"]']);
+      expect(sent.map((s) => s.subject)).toEqual([NOT_CONFIRMED('W7')]);
+      expect(await trail('W7')).toContainEqual(['decline-unconfirmed', 'cancelled; refund pending; PAID; net paid GBP 24.99']);
+    });
+
+    it('not readable at the end of the 7 days: ended as cancelled, never held with the button', async () => {
+      const { run } = await pressed('W8', [new Error('Shopify HTTP 503')], ['on-hold']);
+      expect(await run(7 * DAY)).toEqual({ state: 'stopped', text: 'Shopify showed this order cancelled with its refund pending, but could not be read 7 days after the cancel was sent, so PawScout does not know whether the refund was completed. Check the refund in Shopify.' });
+      expect(await state('W8')).toEqual(['cancelled', '["shopify-cancelled","refund-not-confirmed"]']);
+      expect(sent.map((s) => s.subject)).toEqual([NOT_CONFIRMED('W8')]);
+      expect(await trail('W8')).toContainEqual(['decline-unconfirmed', 'cancelled; refund pending when last read; Shopify could not be read']);
+    });
+
+    it('a pending refund on an order Shopify does not show cancelled changes nothing: held after the hour, without the mark', async () => {
+      const { run } = await pressed('W9', [node({ refunds: [['PENDING', '24.99']] })], ['on-hold']);
+      expect((await run(2 * HOUR)).state).toBe('stopped');
+      expect(await state('W9')).toEqual(['held', JSON.stringify(['on-hold', STOP_NOT_CONFIRMED])]);
+    });
+
+    it('a run that cannot record the email leaves the row unmarked, so the next run tells the owner', async () => {
+      const o = await seed('W10', 'held');
+      const d = deps({ admin: fakeAdmin([OPEN, OPEN, OPEN, OPEN, PENDING]).admin, cj: fakeCj({ asks: [NONE] }).cj });
+      await startDecline(d, o);
+      await continueDecline(d, 'W10', { attended: true });
+      const real = store.addOrderEvent.bind(store);
+      const spy = vi.spyOn(store, 'addOrderEvent').mockImplementation(async (id, kind, detail) => (kind === 'owner-alert-due' ? false : real(id, kind, detail)));
+      clock.t = T0 + HOUR / 4;
+      expect((await continueDecline(d, 'W10', { attended: false })).state).toBe('waiting');
+      spy.mockRestore();
+      expect(await state('W10')).toEqual(['declining', '[]']);
+      clock.t = T0 + HOUR / 2;
+      await continueDecline(d, 'W10', { attended: false });
+      expect(sent.map((s) => s.subject)).toEqual([WAY_SUBJECT('W10')]);
+      expect(await state('W10')).toEqual(['declining', '["refund-pending"]']);
+    });
   });
 
   it('not confirmed an hour after the cancel was sent: the owner is told and the order is held with the button again', async () => {
