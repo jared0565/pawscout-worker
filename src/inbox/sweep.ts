@@ -9,7 +9,7 @@ import { draftReply, renderReplyHtml, applyFooter, stripTrailingSignoff, sanitiz
 import { threadFilesFor, threadFilesOrNull, contactFilesFor } from './attachments';
 import { autoSendDecision, mentionsMoney, withExtraHolds } from './autosend';
 import { sendReply } from './send';
-import { maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, AFFILIATE_APPLY_URL } from './partnership';
+import { maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, refusesProgramme, AFFILIATE_APPLY_URL } from './partnership';
 import { maybeAlertOwner } from './alert';
 import { proposeInvoice } from './propose-invoice';
 import { adminForShop } from './invoice-routes';
@@ -521,7 +521,7 @@ export async function composeDraftForThread(
   // 2026-12-31): one answer for the prompt, the gate and the final clean-up.
   const programme = programmeLevel({
     reading, openText: latestInbound, introduced: countProgrammeIntroductions(got.messages) > 0,
-    affiliateLane: agent.category === 'affiliate',
+    refusedBefore: cleaned.some(refusesProgramme), affiliateLane: agent.category === 'affiliate',
   });
   const ctx: AgentContext = {
     programme, store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,

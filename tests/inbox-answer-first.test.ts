@@ -138,6 +138,16 @@ describe('programmeLevel: when a reply may mention the affiliate programme', () 
     // The reader's paraphrase alone does not undo a refusal in their own words.
     expect(level('marketer', ['Are you open to a non-commission arrangement?'], "I'm not looking for an affiliate or commission-based partnership.")).toBe('none');
   });
+  // Pull request 45 review: the refusal was forgotten on their next message.
+  it('an earlier refusal still counts, until they ask about commission or the affiliate programme themselves', () => {
+    const after = (q: string) => programmeLevel({ reading: reading({ senderRole: 'unknown', openAsks: [q] }), openText: q, introduced: true, refusedBefore: true });
+    expect(after('Do you offer any other type of collaboration?')).toBe('none');
+    expect(after('Are you open to a partnership on a fixed fee?')).toBe('none');
+    expect(after('Is there anything other than the affiliate programme?')).toBe('none');
+    expect(after('What commission would you pay?')).toBe('full');
+    expect(after('Would 3% be fair?')).toBe('full');
+    expect(after('How do I join your affiliate programme?')).toBe('full');
+  });
   it('a greeting or an ordinary customer question never gets it', () => {
     expect(level('unknown', [], 'Merry Christmas! We hope to build a great partnership with you in the coming year!')).toBe('none');
     expect(level('customer', ['Is the 10% code still valid?'], 'Is the 10% code still valid?')).toBe('none');
@@ -361,6 +371,16 @@ describe('composeDraftForThread on the audited threads', () => {
     expect(body).toContain('not something we need this time');
     expect(body).not.toMatch(/affiliate|2%/i);
     expect(m.systems[0]).not.toContain(PARTNERSHIP_STANCE);
+  });
+
+  it('a sender who refused earlier and asks for another arrangement is not pitched again', async () => {
+    const ask = 'Do you offer any other type of collaboration?';
+    const { s, tid } = await seed(["I'm not looking for an affiliate or commission-based partnership.", ask], 'That is not something we need at the moment, but thank you for explaining.');
+    const m = model(reading({ senderRole: 'unknown', offered: '', openAsks: [ask] }), [`We have no other arrangement to offer at the moment, but thank you for asking about it.\n\n${PROGRAMME_PARA}`]);
+    await compose(s, tid, m.fetchImpl);
+    const body = (await s.getPendingDraft(tid))!.body_text;
+    expect(body).toContain('no other arrangement');
+    expect(body).not.toMatch(/affiliate/i);
   });
 
   it('a service offer keeps the link and loses the figures', async () => {
