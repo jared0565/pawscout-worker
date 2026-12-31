@@ -175,6 +175,12 @@ describe('the gate holds a draft to that level', () => {
     expect(ensureProgrammeLink('Yes, we ship to Germany.', 'full', [])).toBe('Yes, we ship to Germany.');
     expect(ensureProgrammeLink(bare, undefined, [])).toBe(bare);
   });
+  // Gate review 27c22c4f: our figures without the word "affiliate" passed the gate.
+  it('commission figures alone are flagged when the programme was not asked about', () => {
+    const bare = 'We are not looking for that at the moment. You would earn 2% of the goods value of every paid order.';
+    expect(findDraftIssues(bare, { programme: 'none' }).length).toBe(1);
+    expect(findDraftIssues(bare, { programme: 'full', priorOutbound: [PROGRAMME_PARA] })).toEqual([]);
+  });
   it('an event discount is not a programme mention', () => {
     const event = 'Yes, the Boxing Day sale is on: 15% off with code BOXING until 31 December.';
     expect(mentionsProgramme(event)).toBe(false);
@@ -385,6 +391,15 @@ describe('composeDraftForThread on the audited threads', () => {
     const m = model(reading({ senderRole: 'customer', openAsks: ['Do the beds come in blue?'], offered: '' }), ['Our beds are soft, washable and made for dogs and cats of every size.'], [[1]]);
     await compose(s, tid, m.fetchImpl);
     expect((await s.getPendingDraft(tid))!.hold_reasons).toContain('question_unanswered');
+  });
+
+  it('a reply that is only our commission figures is held, asked about or not', async () => {
+    const bare = 'You would earn 2% of the goods value of every paid order placed with your own code.';
+    for (const [over, text] of [[{ senderRole: 'unknown', offered: '' }, 'Tell me more about your shop please.'], [{}, 'We design websites and would love to help.']] as const) {
+      const { s, tid } = await seed([text]);
+      await compose(s, tid, model(reading(over as Partial<ThreadReading>), [bare]).fetchImpl);
+      expect((await s.getPendingDraft(tid))!.hold_reasons, text).toContain('programme_not_asked');
+    }
   });
 
   // Pull request 44 review: the answer sat in a sentence the clean-up removes.

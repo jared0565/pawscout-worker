@@ -181,6 +181,12 @@ const COMMISSION_RE = /\b\d{1,2}(?:\.\d+)?\s*%[^.!?\n]*\b(?:goods value|commissi
 export function mentionsProgramme(text: string): boolean { return PROGRAMME_RE.test(text); }
 /** The reply gives our commission in figures. */
 export function statesCommission(text: string): boolean { return COMMISSION_RE.test(text); }
+/** The text says more about the programme than the level allows. The gate, the
+ * clean-up and the hold all read this one answer (gate finding 27c22c4f: our
+ * figures alone, without the word "affiliate", were neither revised nor held). */
+export function exceedsProgramme(text: string, level: ProgrammeLevel): boolean {
+  return level !== 'full' && (statesCommission(text) || (level === 'none' && mentionsProgramme(text)));
+}
 
 /** The reply introduces the programme on this thread but gives no link (owner
  * rule 2026-08-14: an introduction always carries it). */
@@ -197,8 +203,7 @@ export function ensureProgrammeLink(bodyText: string, level: ProgrammeLevel | un
  * allow come out. A reply that would be left with no answer is returned as it
  * was; the caller holds it instead. */
 export function stripProgramme(bodyText: string, level: ProgrammeLevel): string {
-  if (level === 'full') return bodyText;
-  const banned = (s: string) => statesCommission(s) || (level === 'none' && mentionsProgramme(s));
+  const banned = (s: string) => exceedsProgramme(s, level);
   if (!banned(bodyText)) return bodyText;
   const kept: string[] = [];
   for (const p of bodyText.split(/\n{2,}/)) {
@@ -589,7 +594,7 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
   } else if (ctx.priorOutbound && ctx.priorOutbound.length > 0 && repeatsPriorParagraph(bodyText, ctx.priorOutbound)) {
     issues.push('One paragraph of this reply was already sent on this thread. Remove it: say only what is new, or point back to the earlier reply in a few words.');
   }
-  if (ctx.programme === 'none' && mentionsProgramme(bodyText)) {
+  if (ctx.programme === 'none' && exceedsProgramme(bodyText, 'none')) {
     issues.push('Remove every mention of the affiliate programme, its link, a partner code and commission: they did not ask about it, or we have already told them. Answer what they wrote instead; for something they offer to sell us, one friendly sentence saying it is not something we need at the moment is enough.');
   } else if (ctx.programme === 'link' && statesCommission(bodyText)) {
     issues.push('Remove the commission figures: they did not ask about commission. Keep the answer to what they offered, and at most one sentence with the affiliate link.');

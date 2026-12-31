@@ -29,7 +29,7 @@ import type { AgentContext, CategoryAgent, Department, Grounding } from './agent
 import type { ThreadRow, InvoiceLineItem, DraftMeta } from './types';
 import { CjClient, CjTokenManager, cjFetchFromEnv } from '../cj';
 import { readThread, isSupplierRole, type ThreadReading } from './thread-read';
-import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed, mentionsProgramme } from './draft-quality';
+import { promisesSupplier, buildFileContext, fileHoldReasons, fileAsksOwed, exceedsProgramme } from './draft-quality';
 import { openBatchHasNoNewWords } from './contentless';
 import { Vault } from '../vault';
 import { runSupplierBackfillStep } from './supplier-backfill';
@@ -610,7 +610,7 @@ export async function composeDraftForThread(
     // Still not answered, or still pitching the programme, after the revisions
     // and the clean-up (owner decision 2026-12-31).
     ...(draft.unanswered?.length ? ['question_unanswered'] : []),
-    ...(!supplierLane && programme === 'none' && mentionsProgramme(draft.bodyText) ? ['programme_not_asked'] : []),
+    ...(!supplierLane && exceedsProgramme(draft.bodyText, programme) ? ['programme_not_asked'] : []),
     // A reply still claiming a file we never held, or (supplier lane) still
     // asking for one they already sent, after the revisions (design section 6).
     ...fileHoldReasons(draft.bodyText, fileCtx, agent.category === 'supplier'),
