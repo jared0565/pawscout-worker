@@ -24,9 +24,10 @@ import {
   AFFILIATE_APPLY_URL, PARTNERSHIP_STANCE, STANDARD_COMMISSION_PCT, TIER_MAX_PCT, TIER_REVIEW_ORDERS,
   buildServiceProveFirst, buildSignupInvite, buildSecondTouch, detectRateAboveStandard, asksCommission, refusesProgramme,
 } from '../src/inbox/partnership';
+import { renderApplyForm, renderTermsPage } from '../src/affiliate/apply';
 import { draftReply } from '../src/inbox/draft';
 import { DEFAULT_INBOX } from '../src/inbox/types';
-import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
+import { COMMISSION_CLEARANCE_DAYS, ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
 
 beforeEach(async () => { await applyD1Migrations(env.DB, env.TEST_MIGRATIONS); });
 const SHOP = 'a.myshopify.com';
@@ -148,6 +149,13 @@ describe('programmeLevel: when a reply may mention the affiliate programme', () 
     expect(after('Would 3% be fair?')).toBe('full');
     expect(after('How do I join your affiliate programme?')).toBe('full');
   });
+  it('someone already told about the programme gets an answer about applying, and nothing for a new pitch', () => {
+    for (const q of ['Do I need a website to apply?', 'How long does the application take?', 'When do I get my discount code?', 'How do partners get paid?', 'How many followers do I need?']) {
+      expect(level('creator', [q], q, true), q).toBe('full');
+      expect(level('customer', [q], q, true), q).toBe('none');
+    }
+    expect(level('marketer', ['Can we discuss a redesign of your store?'], 'Can we discuss a redesign of your store?', true)).toBe('none');
+  });
   it('a greeting or an ordinary customer question never gets it', () => {
     expect(level('unknown', [], 'Merry Christmas! We hope to build a great partnership with you in the coming year!')).toBe('none');
     expect(level('customer', ['Is the 10% code still valid?'], 'Is the 10% code still valid?')).toBe('none');
@@ -265,6 +273,38 @@ describe('prompts', () => {
     expect(at()).toBe(PARTNERSHIP_STANCE); // unknown: as before
     expect(at('link')).toBe('');
     expect(at('none')).toMatch(/do not mention the affiliate programme/i);
+  });
+  it('someone already told gets the application facts, not the whole introduction again', () => {
+    const told = partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'full', told: true } });
+    expect(told).not.toContain(PARTNERSHIP_STANCE);
+    expect(told).not.toMatch(/ALWAYS state/);
+    expect(told).toMatch(/already told them/i);
+    expect(told).toMatch(/blog, YouTube, Instagram/);          // a channel, so no website of their own
+    expect(told).toMatch(/48 hours/);
+    expect(told).toMatch(new RegExp(`${COMMISSION_CLEARANCE_DAYS} days`));
+    expect(told).toMatch(/coupon, deal/i);
+    expect(told).toContain('https://activepaw.co.uk/apps/pawscout/affiliate/terms');
+    expect(told).toMatch(/never guess/i);
+    // Tried with the real model: "there is no minimum" is more than any page says,
+    // and the terms page was offered for a payout method it does not give.
+    expect(told).toMatch(/does not state a minimum number of followers/i);
+    expect(told).toMatch(/never say that there is no minimum/i);
+    expect(told).toMatch(/payment method[^.]*not published/i);
+    expect(told).toMatch(/do not send them to the terms for/i);
+    expect(partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'full' } })).toBe(PARTNERSHIP_STANCE);
+    expect(partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'none', told: true } })).not.toMatch(/48 hours/);
+  });
+  // The facts are copied from published pages; if a page changes, this fails.
+  it('every application fact is still what the application page and the terms say', async () => {
+    const terms = renderTermsPage({} as any);
+    expect(terms).toMatch(/about two minutes/);
+    expect(terms).toMatch(/using your own name, email, or address earns no commission/);
+    expect(terms).toMatch(/Coupon, deal, and cashback-aggregator sites are not eligible/);
+    const form = await renderApplyForm({} as any, { SHOPIFY_API_SECRET: 's' } as any, 0, { preview: true });
+    expect(form).toMatch(/Channel URL \(blog, YouTube, Instagram, etc\.\)/);
+    expect(form).toMatch(/within 48 hours/);
+    expect(form).toMatch(/All fields are required/);
+    expect(form).toMatch(/Either way, we email you the outcome/);
   });
   it('the privacy reply is not for a seller who asks what we need', () => {
     expect(SHARED_SCAFFOLDING).toMatch(/SELLING us a service or goods outside our range[^.]*asks what we need/i);
@@ -398,6 +438,19 @@ describe('composeDraftForThread on the audited threads', () => {
     const body = (await s.getPendingDraft(tid))!.body_text;
     expect(body).toContain('no other arrangement');
     expect(body).not.toMatch(/affiliate/i);
+  });
+
+  it('an invited applicant who asks about applying is answered from the application facts', async () => {
+    const ask = 'Do I need a website to apply?';
+    const { s, tid } = await seed(['Is this Active Paw?', `Thanks. ${ask}`], PROGRAMME_PARA);
+    await s.upsertApplicant({ threadId: tid, contactEmail: 'p@x.com', stage: 'passed_to_form' });
+    const answer = 'No, you do not need a website of your own. The affiliate application asks for a link to a channel, such as a blog, YouTube or Instagram.';
+    const m = model(reading({ senderRole: 'creator', offered: '', openAsks: [ask] }), [answer], [[1], []]);
+    await compose(s, tid, m.fetchImpl);
+    const d = (await s.getPendingDraft(tid))!;
+    expect(d.body_text).toContain('you do not need a website of your own');
+    expect(d.hold_reasons).not.toMatch(/question_unanswered|programme_not_asked/);
+    expect(m.systems[0]).toMatch(/48 hours/);
   });
 
   it('a service offer keeps the link and loses the figures', async () => {

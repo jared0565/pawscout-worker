@@ -323,6 +323,33 @@ describe('prove-first follow-ups', () => {
     expect(await run('pf8.myshopify.com', 'Sounds good. How do I start?')).not.toMatch(/2%/);
   });
 
+  // Owner go 2026-12-31: "do I need a website to apply?" got the reminder, which
+  // does not answer it. The answer check reads the reminder; a question it leaves
+  // open goes to the general drafter.
+  describe('an invited applicant with a question the reminder does not answer', () => {
+    const ASK = 'Do I need a website to apply?';
+    const asking = { senderRole: 'creator', openAsks: [ASK], offered: '', alreadyAnswered: [], replyNeeded: true, supplier: null, productQuery: null, senderName: null } as any;
+    const checker = (content: string) => (async () => new Response(JSON.stringify({ choices: [{ message: { content } }], usage: { cost: 0 } }), { status: 200 })) as unknown as typeof fetch;
+    const run = async (shop: string, content: string, reading: any = asking, queued = false) => {
+      const { s, tid } = await seedAfterProveFirst(shop, `Sounds good. ${ASK}`);
+      if (queued) await s.queueAffiliatePartner({ contactEmail: 'p@x.com', name: 'Sam' });
+      const got = (await s.getThreadWithMessages(tid))!;
+      const r = await maybePartnershipDraft({ ...env, OPENROUTER_API_KEY: 'k' } as any, s, CFG, got.thread, got, checker(content), undefined, reading);
+      return { r, body: (await s.getPendingDraft(tid))?.body_text ?? null };
+    };
+    it('goes to the general drafter', async () => {
+      expect((await run('ia1.myshopify.com', '{"unanswered":[1]}')).r).toBeNull();
+    });
+    it('keeps the reminder when it does answer, when the check fails, and without a reading', async () => {
+      expect((await run('ia2.myshopify.com', '{"unanswered":[]}')).body).toMatch(/next step is the application form/i);
+      expect((await run('ia3.myshopify.com', 'not json')).body).toMatch(/next step is the application form/i);
+      expect((await run('ia4.myshopify.com', '{"unanswered":[1]}', null)).body).toMatch(/next step is the application form/i);
+    });
+    it('someone who has already applied still gets the holding note', async () => {
+      expect((await run('ia5.myshopify.com', '{"unanswered":[1]}', asking, true)).body).toMatch(/reviewing the fit|taking a look/i);
+    });
+  });
+
   it('a vendor who is already queued for a code still gets the holding ack', async () => {
     const { s, tid } = await seedAfterProveFirst('pf2.myshopify.com', 'I have applied through the page. Any update?');
     expect(await s.queueAffiliatePartner({ contactEmail: 'p@x.com', name: 'Sam' })).toBe('queued');

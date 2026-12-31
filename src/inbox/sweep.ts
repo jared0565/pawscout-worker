@@ -519,12 +519,13 @@ export async function composeDraftForThread(
   // ("...to the UK", "activepaw.co.uk") would corrupt the destination it infers.
   // How much this reply may say about the affiliate programme (owner decision
   // 2026-12-31): one answer for the prompt, the gate and the final clean-up.
+  const programmeTold = countProgrammeIntroductions(got.messages) > 0;
   const programme = programmeLevel({
-    reading, openText: latestInbound, introduced: countProgrammeIntroductions(got.messages) > 0,
+    reading, openText: latestInbound, introduced: programmeTold,
     refusedBefore: cleaned.some(refusesProgramme), affiliateLane: agent.category === 'affiliate',
   });
   const ctx: AgentContext = {
-    programme, store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,
+    programme, programmeTold, store, cfg, admin, cj, thread: t, conversation, latestMessage: latestInbound,
     contactEmail: t.contact_email, customerName: contact?.name ?? null,
     productQuery: reading?.productQuery ?? null, llm, reading,
   };
