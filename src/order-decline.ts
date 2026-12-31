@@ -27,8 +27,8 @@ import { deleteAtSupplier } from './order-supplier-delete';
 // never sent again.
 //
 // The state is on the order row (decline_started_at, cancel_sent_at, the
-// claim, the refund-pending reason), so a run that dies part way is picked up by the next one, and no
-// step depends on a trail line having been written.
+// claim, the refund-pending reason), so a run that dies part way is picked up
+// by the next one, and no step depends on a trail line having been written.
 //
 // Nothing personal is written: a trail line and a hold reason carry fixed
 // words, CJ's order id, a status word in a known shape, a code, a date or an
@@ -307,6 +307,10 @@ async function readBack(w: Work, first: CancelState | null): Promise<DeclineOutc
 
   // Cancelled, and the refund is on its way: neither finished nor failed.
   if (last && pending && sentAgo < REFUND_PENDING_GIVE_UP_MS) return refundOnItsWay(w, last, wasPending);
+  // Once it was on its way, a read that shows it neither pending nor failed is
+  // no ending: the order's money may lag behind the refund, or the list of
+  // transactions could not be read this once.
+  if (last?.cancelledAt && wasPending && !last.refundFailed && sentAgo < REFUND_PENDING_GIVE_UP_MS) return wait(w, 'Shopify has not shown the refund complete yet');
   // Over days of reads one will fail. The row remembers that Shopify showed
   // the order cancelled, so that is a wait, and never puts the button back.
   if (!last && wasPending) {
@@ -323,7 +327,7 @@ async function readBack(w: Work, first: CancelState | null): Promise<DeclineOutc
     const owed = money(last.currency, last.netPaid);
     const [what, mark] = pending ? [`is still pending ${REFUND_PENDING_DAYS} days after the cancel was sent`, 'refund pending; ']
       : last.refundFailed ? ['failed', 'refund failed; ']
-      : ['is not complete an hour or more after the cancel was sent', ''];
+      : [`is not complete ${wasPending ? `${REFUND_PENDING_DAYS} days` : 'an hour or more'} after the cancel was sent`, ''];
     return endUnconfirmed(w,
       `Shopify shows this order cancelled, but its refund ${what} (${fin}, ${owed} not refunded). Check the refund in Shopify.`,
       `cancelled; ${mark}${fin}; net paid ${owed}`);

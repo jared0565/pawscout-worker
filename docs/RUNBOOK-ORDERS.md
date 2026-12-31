@@ -223,8 +223,9 @@ up one hour after the press: the order is `held` again with
 `cancel-refund-stopped: no answer within an hour`, nothing was cancelled or
 refunded, and you press again when CJ and Shopify answer. Once the cancel has
 been sent, PawScout reads the order back for one hour, or for up to 7 days
-while Shopify shows the refund as pending; in those days a read that fails
-is only tried again. If Shopify then shows it cancelled but not refunded in
+once Shopify has shown the refund as pending; in those days a read that
+fails, or that shows the refund neither pending, failed nor complete, is
+only tried again. If Shopify then shows it cancelled but not refunded in
 full, or shows that the refund failed, the order is recorded as `cancelled`
 with `refund-not-confirmed` and you are emailed to check the refund in the
 Shopify admin. If Shopify still does not show it cancelled, or cannot be
@@ -332,7 +333,7 @@ order failed, so a `held` order can show the supplier's own message too.
 | `cancel-refund-stopped: Shopify refused the cancel` | Shopify refused the cancel, and reading the order back did not show it cancelled. Nothing was refunded. The timeline's `decline-stopped` line carries Shopify's code. | Look at the order in the Shopify admin. If the answer was that Shopify was too busy, press Cancel and refund again. |
 | `cancel-refund-stopped: Shopify has not shown the order cancelled` | The cancel was sent, and an hour later Shopify still did not show the order cancelled, or could not be read. PawScout does not know whether it ran. | Look at the order in the Shopify admin first. If it is cancelled and refunded there, press Cancel and refund again: PawScout then records it as cancelled and sends nothing. If it is not cancelled, pressing again sends a new cancel. |
 | `refund-pending` | On a `declining` order: Shopify shows it cancelled and its refund as pending. PawScout reads it again on each 15 minute run. | Nothing. |
-| `refund-not-confirmed` | Shown next to `shopify-cancelled` on a `cancelled` order: PawScout's cancel went through, but Shopify did not show the order refunded in full: the refund failed, no refund showed an hour later, or it was still pending after 7 days. The email and the timeline's `decline-unconfirmed` line say which. PawScout has stopped checking it. | Check the refund in the Shopify admin, and finish it there if it did not go out. |
+| `refund-not-confirmed` | Shown next to `shopify-cancelled` on a `cancelled` order: PawScout's cancel went through, but Shopify did not show the order refunded in full: the refund failed, no refund showed an hour later, or it was still not complete after 7 days. The email and the timeline's `decline-unconfirmed` line say which. PawScout has stopped checking it. | Check the refund in the Shopify admin, and finish it there if it did not go out. |
 
 ## A refund without a cancellation
 

@@ -428,6 +428,30 @@ describe('the cancel and refund ending', () => {
       expect(cancels(sh.calls)).toBe(1);
     });
 
+    // Between "pending" and "refunded in full" Shopify may show neither: the
+    // refund's transaction has settled and the order's money has not caught
+    // up, or the transactions could not be read that once. One such read must
+    // not end an order whose refund is known to be on its way.
+    const SETTLING = node({ cancelledAt: '2026-12-20T10:00:05Z', refunds: [['SUCCESS', '24.99']] });
+    const NO_LIST = { order: { ...SETTLING.order, transactions: null } };
+    it('a read that shows the refund neither pending, failed nor complete is only a wait', async () => {
+      const { run } = await pressed('W11', [SETTLING, NO_LIST, DONE]);
+      expect((await run(2 * DAY)).state).toBe('waiting');
+      expect((await run(2 * DAY + HOUR)).state).toBe('waiting');
+      expect(await state('W11')).toEqual(['declining', '["refund-pending"]']);
+      expect((await trail('W11')).slice(-1)).toEqual([['decline-waiting', 'Shopify has not shown the refund complete yet']]);
+      expect(sent).toEqual([]);
+      expect((await run(2 * DAY + 2 * HOUR)).state).toBe('declined');
+      expect(sent.map((s) => s.subject)).toEqual(['Order #W11 was cancelled and refunded in full']);
+    });
+
+    it('still neither after 7 days: PawScout stops checking and says how long it waited', async () => {
+      const { run } = await pressed('W12', [SETTLING]);
+      expect(await run(7 * DAY)).toEqual({ state: 'stopped', text: 'Shopify shows this order cancelled, but its refund is not complete 7 days after the cancel was sent (PAID, GBP 24.99 not refunded). Check the refund in Shopify.' });
+      expect(await state('W12')).toEqual(['cancelled', '["shopify-cancelled","refund-not-confirmed"]']);
+      expect(sent.map((s) => s.subject)).toEqual([NOT_CONFIRMED('W12')]);
+    });
+
     it('a refund that then fails is told on that run', async () => {
       const { run } = await pressed('W5', [node({ cancelledAt: '2026-12-20T10:00:05Z', refunds: [['FAILURE', '24.99']] })]);
       expect(await run(2 * DAY)).toEqual({ state: 'stopped', text: 'Shopify shows this order cancelled, but its refund failed (PAID, GBP 24.99 not refunded). Check the refund in Shopify.' });
