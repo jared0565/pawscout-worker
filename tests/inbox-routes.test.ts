@@ -242,6 +242,31 @@ describe('regenerateDraft', () => {
     expect(r.ok).toBe(false);
   });
 
+  // 2026-12-31: the first live use after pull request 44. The stage is written when
+  // the first reply is DRAFTED, so Regenerate on a first reply nobody had sent was
+  // read as a follow-up: a sender we had never written to got "Thanks for coming
+  // back to us", and "Would 3% be fair?" went unanswered.
+  it('a first reply that was never sent is regenerated as a first reply, with the rate answered', async () => {
+    const { s, tid } = await seedWithConfig({ affiliateMode: 'signup_page' });
+    await s.insertInboundMessageIfNew({
+      threadId: tid, messageId: '<rate@x>', inReplyTo: null, references: [], from: 'jane@x.com', to: 'support@activepaw.co.uk', subject: 'Re: Hi',
+      bodyText: 'If I can bring 15-20 orders before Dec 30.\nWould 3% be fair?', bodyHtml: null, headersJson: '{}', receivedAt: '2026-06-19T10:00:00Z'
+    });
+    await s.upsertApplicant({ threadId: tid, contactEmail: 'jane@x.com', stage: 'passed_to_form' });
+    let id = await s.insertDraft({ threadId: tid, bodyText: 'old long invite', bodyHtml: '<p>x</p>', confidence: null, quotesPriceOrder: false, holdReasons: [], model: 'partnership-screen', status: 'pending' });
+    for (const press of ['first', 'second']) {
+      const r = await regenerateDraft(env.DB, REGEN_ENV(), SHOP, id, llmFetch({ bodyText: 'unused', confidence: 80, quotesPriceOrOrder: false }));
+      expect(r.ok, press).toBe(true);
+      const d = (await s.getPendingDraft(tid))!;
+      expect(d.body_text, press).toMatch(/On the rate you suggested/);
+      expect(d.body_text, press).toMatch(/2% of the goods value/);
+      expect(d.body_text, press).not.toMatch(/coming back to us|nothing has changed/i);
+      expect(d.hold_reasons, press).not.toContain('repeat_touch');
+      id = d.id;
+    }
+    expect((await s.getApplicantByThread(tid))!.stage).toBe('passed_to_form');
+  });
+
   // 2026-07-06 Ishola fix: Regenerate must route like the sweep - partnership
   // funnel first. A commission-for-volume pitch on an 'other' thread used to
   // re-run only the category agent, reproducing the same decline template on

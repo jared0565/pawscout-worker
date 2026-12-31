@@ -277,6 +277,52 @@ describe('prove-first follow-ups', () => {
     expect(draft.body_text).toBe(firstDraft);
   });
 
+  // 2026-12-31: the unsent reply is written again for everything they have said,
+  // not put back up as it was.
+  it('a never-sent first reply also answers what they added when they chased', async () => {
+    const shop = 'pf4.myshopify.com';
+    const { s, tid } = await seedFirstTouch(shop, SVC_PITCH);
+    const first = (await s.getThreadWithMessages(tid))!;
+    await maybePartnershipDraft({ ...env } as any, s, CFG, first.thread, first, noFetch);
+    await s.supersedePendingDrafts(tid);
+    await s.insertInboundMessageIfNew({ threadId: tid, messageId: `<chase@${shop}>`, inReplyTo: null, references: [], from: 'p@x.com', to: 'sales@activepaw.co.uk', subject: 'Re: Partnership', bodyText: 'Did you see my note? Would 4% commission be fair?', bodyHtml: null, headersJson: '{}', receivedAt: '2026-07-06T09:00:00Z' });
+    const got = (await s.getThreadWithMessages(tid))!;
+    await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch);
+    const d = (await s.getPendingDraft(tid))!;
+    expect(d.body_text).toMatch(/not taking on proposals or outside services at the moment/i);
+    expect(d.body_text).toMatch(/On the rate you suggested/);
+    expect(d.body_text).toMatch(/2% of the goods value/);
+    expect(JSON.parse(d.hold_reasons ?? '[]')).toContain('first_reply_never_sent');
+  });
+
+  it('a refusal before anything was sent goes to the general drafter, not the invite', async () => {
+    const shop = 'pf5.myshopify.com';
+    const { s, tid } = await seedFirstTouch(shop, SVC_PITCH);
+    const first = (await s.getThreadWithMessages(tid))!;
+    await maybePartnershipDraft({ ...env } as any, s, CFG, first.thread, first, noFetch);
+    await s.supersedePendingDrafts(tid);
+    await s.insertInboundMessageIfNew({ threadId: tid, messageId: `<no@${shop}>`, inReplyTo: null, references: [], from: 'p@x.com', to: 'sales@activepaw.co.uk', subject: 'Re: Partnership', bodyText: 'To be clear, I am not looking for an affiliate arrangement.', bodyHtml: null, headersJson: '{}', receivedAt: '2026-07-06T09:00:00Z' });
+    const got = (await s.getThreadWithMessages(tid))!;
+    expect(await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch)).toBeNull();
+  });
+
+  it('the shorter reminder answers a rate or commission question we have not answered, once', async () => {
+    const run = async (shop: string, reply: string) => {
+      const { s, tid } = await seedAfterProveFirst(shop, reply);
+      const got = (await s.getThreadWithMessages(tid))!;
+      await maybePartnershipDraft({ ...env } as any, s, CFG, got.thread, got, noFetch);
+      return (await s.getPendingDraft(tid))!.body_text;
+    };
+    const rate = await run('pf6.myshopify.com', 'Sounds good. Would 3% be fair?');
+    expect(rate).toMatch(/On the rate you suggested/);
+    expect(rate).toMatch(/2% of the goods value/);
+    expect(rate).toContain(AFFILIATE_APPLY_URL);
+    const commission = await run('pf7.myshopify.com', 'Sounds good. What commission do you pay?');
+    expect(commission).toMatch(/2% of the goods value/);
+    expect(commission).not.toMatch(/On the rate you suggested/);
+    expect(await run('pf8.myshopify.com', 'Sounds good. How do I start?')).not.toMatch(/2%/);
+  });
+
   it('a vendor who is already queued for a code still gets the holding ack', async () => {
     const { s, tid } = await seedAfterProveFirst('pf2.myshopify.com', 'I have applied through the page. Any update?');
     expect(await s.queueAffiliatePartner({ contactEmail: 'p@x.com', name: 'Sam' })).toBe('queued');

@@ -188,6 +188,10 @@ export function exceedsProgramme(text: string, level: ProgrammeLevel): boolean {
   return level !== 'full' && (statesCommission(text) || (level === 'none' && mentionsProgramme(text)));
 }
 
+// "Nothing has been decided for the new year yet" (sent 2026-12-31): a claim about
+// the business that no fact supports. "We cannot share our plans" is fine.
+const CLAIMS_OUR_PLANS = /\bnothing (?:has been |is |has )?(?:decided|planned|finali[sz]ed|confirmed)\b|\bwe (?:have not|haven't|have yet to) (?:yet )?(?:decided?|planned?|finali[sz]ed?|made (?:any )?(?:plans|decisions?))\b|\bwe (?:have no|do not have any|don't have any) plans for\b/i;
+
 /** The reply introduces the programme on this thread but gives no link (owner
  * rule 2026-08-14: an introduction always carries it). */
 function owesProgrammeLink(text: string, level: ProgrammeLevel | undefined, prior: ReadonlyArray<string | null> | undefined): boolean {
@@ -598,6 +602,9 @@ export function findDraftIssues(bodyText: string, ctx: DraftQualityContext = {})
     issues.push('Remove every mention of the affiliate programme, its link, a partner code and commission: they did not ask about it, or we have already told them. Answer what they wrote instead; for something they offer to sell us, one friendly sentence saying it is not something we need at the moment is enough.');
   } else if (ctx.programme === 'link' && statesCommission(bodyText)) {
     issues.push('Remove the commission figures: they did not ask about commission. Keep the answer to what they offered, and at most one sentence with the affiliate link.');
+  }
+  if (CLAIMS_OUR_PLANS.test(bodyText)) {
+    issues.push('This reply claims what we have or have not decided or planned. Nobody told you that. Say instead that we keep our plans private, or answer without mentioning plans.');
   }
   if (owesProgrammeLink(bodyText, ctx.programme, ctx.priorOutbound)) {
     issues.push(`This reply introduces the affiliate programme without the link. Add it once: ${AFFILIATE_APPLY_URL}`);
