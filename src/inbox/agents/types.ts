@@ -17,6 +17,7 @@ export interface AgentContext {
   productQuery?: string | null; // the thread reader's product phrase; null/absent -> agents use the message text
   llm?: import('../../llm').LlmClient | null; // the catalogue matcher's model; null/absent -> the product agent searches titles only
   programme?: import('../draft-quality').ProgrammeLevel; // whether this reply may mention the affiliate programme (programme.ts); absent -> unknown, the full policy
+  programmeTold?: boolean; // we have already introduced the programme on this thread: answer from the facts, not the introduction
   reading?: import('../thread-read').ThreadReading | null; // the thread reader's result; null/absent -> unknown (the supplier agent never closes on unknown)
 }
 

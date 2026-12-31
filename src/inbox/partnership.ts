@@ -10,6 +10,7 @@ import { LlmClient } from '../llm';
 import { resolveChain } from '../llm-resolve';
 import { maybeAlertOwner } from './alert';
 import { AFFILIATE_APPLY_URL } from './affiliate-link';
+import { unansweredAsks } from './answer-check';
 import { resolveAgents } from './agents/config';
 import { AUTO_RATELIMIT_PER_SENDER_DAY } from './autosend';
 import { adminForShop } from './invoice-routes';
@@ -1197,6 +1198,18 @@ export async function maybePartnershipDraft(
     return { draftId, touch: t.touch };
   }
 
+  // Does the shorter programme reminder leave one of their questions open ("Do I
+  // need a website to apply?", owner go 2026-12-31)? Then the general drafter
+  // answers it, from the application facts in programme.ts. Fails open: with no
+  // reading, no question or no usable check, the reminder goes out as before.
+  async function reminderLeavesOpen(): Promise<boolean> {
+    const asks = reading?.openAsks ?? [];
+    if (!asks.length) return false;
+    const reminder = buildSecondTouch('signup_invite', name, rateOwed(openInboundTexts(got.messages).join('\n\n'), prior));
+    const llm = new LlmClient({ openrouter: env.OPENROUTER_API_KEY, openai: env.OPENAI_API_KEY }, _fetchImpl);
+    return (await unansweredAsks(llm, store, cfg, asks, reminder)).length > 0;
+  }
+
   // Quiet (design 2026-11-19): no draft, and the thread waits on them.
   // awaiting_customer, never closed: ingest reopens only awaiting_customer and
   // needs_reply threads, so their next real message is still seen.
@@ -1635,6 +1648,7 @@ export async function maybePartnershipDraft(
     const pointedAtForm = got.messages.some((m) => m.direction === 'outbound' && (m.body_text ?? '').includes(AFFILIATE_APPLY_URL));
     const askedByEmail = got.messages.some((m) => m.direction === 'outbound' && (m.body_text ?? '').includes(QUALIFYING_MARKER));
     if (applicant.stage === 'passed_to_form' && pool === 'none' && pointedAtForm && !askedByEmail) {
+      if (await reminderLeavesOpen()) return null;
       const touched = await insertTouched('signup_invite', buildSignupInvite(name, { rateAbove, offPlatform: offPlatformNow }), { startAtSecond: true });
 
       if ('exhausted' in touched) return onExhausted();
