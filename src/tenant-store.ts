@@ -326,6 +326,7 @@ export interface AuditMessageRow {
 /** One row of the Partners view: a voucher joined to its partner plus the
  *  ledger roll-up (uses/gross/discount over ELIGIBLE orders; owed/paid split
  *  by the payout stamp). Expiry is derived from ends_at at read time. */
+export type PartnerVoucherRow = Pick<AffiliateVoucherListRow, 'code' | 'pct_off' | 'commission_pct' | 'starts_at' | 'ends_at'>;
 export interface AffiliateVoucherListRow {
   voucher_id: string; code: string; pct_off: number; commission_pct: number;
   starts_at: string; ends_at: string; status: string; created_at: string;
@@ -3560,6 +3561,22 @@ export class TenantStore {
       .bind(this.shop, id, v.partnerId, v.code.trim().toUpperCase(), v.pctOff, v.commissionPct, v.startsAt ?? now, v.endsAt, v.usageLimit ?? null, now)
       .run();
     return id;
+  }
+
+  /** One partner's codes that were not revoked, newest first, without the order
+   *  and payout totals of listAffiliateVouchers: this runs for every partnership
+   *  email, only to see whether the sender is our partner. */
+  async partnerVouchers(email: string): Promise<PartnerVoucherRow[]> {
+    const rs = await this.db
+      .prepare(
+        `SELECT v.code, v.pct_off, v.commission_pct, v.starts_at, v.ends_at
+         FROM affiliate_partners p
+         JOIN affiliate_vouchers v ON v.shop = p.shop AND v.partner_id = p.id AND v.status = 'live'
+         WHERE p.shop = ?1 AND p.contact_email = ?2
+         ORDER BY v.created_at DESC`
+      )
+      .bind(this.shop, email.trim().toLowerCase()).all<PartnerVoucherRow>();
+    return rs.results ?? [];
   }
 
   /** Partners view list: one row per voucher (newest first) with its partner and

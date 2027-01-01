@@ -72,15 +72,16 @@ export function programmeLevel(opts: {
 
 const NO_PROGRAMME = 'Do not mention the affiliate programme, a partner code or commission in this reply: they did not ask about it, or we have already told them.';
 
-// Owner 2027-01-01, asked how partners are paid: "PayPal for now". No page says
-// it, and how a partner gives us their PayPal details is not written down anywhere.
+// Owner 2027-01-01: "PayPal for now", the partner pays PayPal's fees, and they
+// give us their address by replying to the approval email. The terms page says so.
 const PAYMENT_METHOD =
-  'For now we pay partners by PayPal, and by no other method; say this only if they ask how they are paid. '
-  + 'If they ask how to give us their PayPal details, or about PayPal fees, say that we cannot confirm that in this email. ';
+  'For now we pay partners by PayPal, and by no other method, and any PayPal fees are the partner\'s to pay. '
+  + 'A partner gives us their PayPal address once approved, by replying to their approval email; the application does not ask for it. '
+  + 'Say these things only if they ask how they are paid. ';
 
 // For someone already told about the programme (owner go 2026-12-31): the facts to
-// answer from, not the introduction again. Every line but the
-// payment method is on the application page or the terms page; tests/inbox-answer-first.test.ts holds them to that.
+// answer from, not the introduction again. Every line is on
+// the application page or the terms page; tests/inbox-answer-first.test.ts holds them to that.
 // A function, not a constant: this file and partnership.ts load each other, so its
 // sentences may not exist yet while this file is being set up.
 const programmeFacts = (): string =>

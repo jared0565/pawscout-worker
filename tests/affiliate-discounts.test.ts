@@ -4,7 +4,7 @@ import {
   resolveVoucherWindow, genVoucherCode, createVoucherDiscount, issueVoucher,
   fetchActiveOrderPromos, voucherDateLabel, TRIAL_DAYS_DEFAULT, type PromoWindow
 } from '../src/affiliate-discounts';
-import { scoreScreen, buildVoucherInviteWithCode } from '../src/inbox/partnership';
+import { scoreScreen, buildVoucherInviteWithCode, COMMISSION_PAYOUT_SENTENCE } from '../src/inbox/partnership';
 import { TenantStore } from '../src/tenant-store';
 import type { ScreenFacts } from '../src/inbox/types';
 import type { AdminGraphql } from '../src/shopify-admin';
@@ -222,6 +222,10 @@ describe('buildVoucherInviteWithCode', () => {
     // commission is confirmed and paid, not just the rate.
     expect(body).toContain('cleared our returns window');
     expect(body).toContain('paid out monthly');
+    // Owner 2027-01-01: PayPal, fees on the partner, and they give us their
+    // address by replying to this email, so this email has to ask for it.
+    expect(body).toContain(COMMISSION_PAYOUT_SENTENCE);
+    expect(body).toMatch(/reply to this email with your PayPal address/);
     expect(body).toContain('coupon or deal sites');
     expect(body).not.toMatch(/[—–]/);
   });
