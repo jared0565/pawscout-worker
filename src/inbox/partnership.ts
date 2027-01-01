@@ -984,6 +984,16 @@ export async function approvedPartner(store: TenantStore, email: string, nowMs =
   return voucher ? { voucher, running: !!running } : null;
 }
 
+/** Is any message we have not answered yet unproven to come from its address? A
+ * partner is recognised by email address alone, a contact-form post carries
+ * whatever address was typed, and a direct email may have no DMARC result, so a
+ * stranger could give us their own PayPal address in a partner's name (audit
+ * 2027-01-01). One proven email among them does not vouch for the others. */
+function senderNotProven(messages: readonly MessageRow[]): boolean {
+  const lastOutbound = messages.map((m) => m.direction).lastIndexOf('outbound');
+  return messages.slice(lastOutbound + 1).some((m) => m.direction === 'inbound' && m.dmarc !== 'pass');
+}
+
 // The drafter prompt for an accepted partner: never decline, never commit to new
 // terms, acknowledge + encourage, answer real questions grounded. Overrides the
 // shared scaffolding's decline-on-pitch instinct (this partner is approved, and
@@ -1309,13 +1319,16 @@ export async function maybePartnershipDraft(
     const body = await draftAcceptedPartnerReply(env, store, cfg, thread, got, name, latestNewText, _fetchImpl, partner);
     // LLM body: no template variant to fall back to, so a repeat of an earlier
     // reply is named in the hold reasons for the owner (it is HITL regardless).
+    const unproven = senderNotProven(got.messages);
     const draftId = await store.insertDraft({
       threadId: thread.id, bodyText: body, bodyHtml: renderReplyHtml(body),
-      confidence: null, quotesPriceOrder: false, holdReasons: repeatsPriorOutbound(body, prior) ? ['repeats_prior_reply'] : [],
+      confidence: null, quotesPriceOrder: false, holdReasons: [...(unproven ? ['sender_not_proven'] : []), ...(repeatsPriorOutbound(body, prior) ? ['repeats_prior_reply'] : [])],
       model: 'partner-support', status: 'pending',
     });
     await maybeAlertOwner(env, cfg, thread.shop, thread,
-      'An approved partner replied - a context-aware draft is ready for your review.', 'affiliate', _fetchImpl);
+      unproven
+        ? 'A message in the name of an approved partner has a draft ready for your review, but we could not confirm who sent it: it came through the contact form, which takes any address that is typed, or the email did not pass the sender check. Before you pay to a PayPal address it gives, confirm that address by writing to the partner at the email address you approved.'
+        : 'An approved partner replied - a context-aware draft is ready for your review.', 'affiliate', _fetchImpl);
     return { draftId, send: false };
   }
 
