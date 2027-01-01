@@ -4,7 +4,7 @@ import { threadFilesFor } from './attachments';
 import { stripQuotedReply } from './quote';
 import { outboundBodies, repeatsPriorOutbound, looksLikeCustomerMessage } from './repeat';
 import type { CategoryAgent, Grounding } from './agents/types';
-import type { TenantStore } from '../tenant-store';
+import type { AffiliateVoucherListRow, TenantStore } from '../tenant-store';
 import { COMMISSION_CLEARANCE_DAYS, type Env, type TenantConfig } from '../types';
 import { LlmClient } from '../llm';
 import { resolveChain } from '../llm-resolve';
@@ -45,6 +45,12 @@ export const COMMISSION_COMPUTATION_SENTENCE =
   `You earn ${STANDARD_COMMISSION_PCT}% of the goods value of every paid order placed with your code - that is the price of the items before your code's discount, and not counting shipping. Cancelled and fully refunded orders earn nothing, and a partial refund reduces the commission in proportion.`;
 export const COMMISSION_TIMING_SENTENCE =
   `Commission is confirmed once an order has cleared our returns window, about ${COMMISSION_CLEARANCE_DAYS} days after the order, so it is only ever paid on a sale that has fully settled. Confirmed commission is then paid out monthly.`;
+// Owner 2027-01-01: "PayPal for now", and the partner pays PayPal's fees. Kept
+// apart from the timing sentence: that one also goes to people who have not
+// asked how they are paid. A partner gives us their address by replying to the
+// approval email (buildVoucherInviteWithCode), which therefore asks for it.
+export const COMMISSION_PAYOUT_SENTENCE =
+  'We currently pay commission by PayPal, and any PayPal fees are yours to pay.';
 export const COMMISSION_TIERS_SENTENCE =
   `Everyone starts at ${STANDARD_COMMISSION_PCT}%; after your first ${TIER_REVIEW_ORDERS} tracked orders in a 30-day window we review your rate, and consistent performers earn up to ${TIER_MAX_PCT}%.`;
 
@@ -741,6 +747,8 @@ Your personal discount code is ${v.code}. It gives your audience ${v.pctOff}% of
 
 You earn ${v.commissionPct}% of the goods value of every paid order placed with your code - the price of the items before your code's discount, not counting shipping. ${EARNED_TIERS_SHORT} ${COMMISSION_TIMING_SENTENCE}
 
+${COMMISSION_PAYOUT_SENTENCE} So that we can pay you, please reply to this email with your PayPal address.
+
 A few ground rules we ask every partner to keep: a clear #ad disclosure when you post, no bidding on our brand name, and never post the code to coupon or deal sites (that ends the trial immediately).
 
 From here your tracked results do the talking. Good luck, we are genuinely excited to see what you do.
@@ -952,13 +960,38 @@ export function buildAcceptedPartnerAck(name: string | null): string {
   return applyFooter(applySalutation(ACCEPTED_PARTNER_ACK_BODY, name), 'partnership');
 }
 
+// The same fallback when the one above would not be true or to the point: their
+// code has ended, or they wrote about being paid.
+const PARTNER_RECEIVED_BODY =
+`Thank you for your message. We have received it, and our partnerships team will be in touch if we need anything else from you.`;
+
+/** They write about being paid, or hand over an address to be paid at. Only
+ * ever asked about a sender already known to be our partner, so an ordinary
+ * email address in a signature costs at most one short draft for the owner. */
+export function talksAboutPayment(text: string): boolean {
+  return /\bpaypal\b|\bpaid\b|\bpay ?outs?\b|\bpayments?\b|\bcommissions?\b|\bbank (?:transfer|details|account)\b|[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text);
+}
+
+export interface ApprovedPartner { voucher: AffiliateVoucherListRow; running: boolean }
+
+/** Our partner, by their email address: someone we issued a code to and did not
+ * revoke. `running` is false once the code has ended, which is when most of them
+ * are paid: a code runs about 30 days and commission clears after about 45. */
+export async function approvedPartner(store: TenantStore, email: string, nowMs = Date.now()): Promise<ApprovedPartner | null> {
+  const mine = (await store.listAffiliateVouchers())
+    .filter((v) => v.status === 'live' && v.contact_email === email.trim().toLowerCase());
+  const running = mine.find((v) => Date.parse(v.ends_at) > nowMs);
+  const voucher = running ?? mine[0];
+  return voucher ? { voucher, running: !!running } : null;
+}
+
 // The drafter prompt for an accepted partner: never decline, never commit to new
 // terms, acknowledge + encourage, answer real questions grounded. Overrides the
 // shared scaffolding's decline-on-pitch instinct (this partner is approved, and
 // promoting Active Paw is their job) and the COMMERCIAL_GUARDRAILS-style rule
 // against inventing terms.
 const PARTNER_SUPPORT_PROMPT =
-  'This message is from a KNOWN, APPROVED Active Paw affiliate partner - NOT a cold enquiry and NOT a pitch to evaluate. Their partnership is already accepted and their trial discount code is set up. NEVER decline their message or treat it as a marketing, SEO, or traffic pitch to refuse, even if it mentions promoting, driving traffic, or sales - promoting Active Paw is their role as our partner. Be warm, supportive and encouraging. If they ask a question you can answer from the facts you are given, answer it directly. If their latest message is only a thank-you or acknowledgement with no question, reply with a brief, warm acknowledgement and a little genuine encouragement about the partnership, then stop - do not manufacture a question to answer. Do NOT invent, promise, change, or agree to any NEW commission rate, discount, bonus, free product, exclusivity, quota, or terms; if they ask for any change to their arrangement, say warmly that you will pass it to the team to look at, without committing to anything.';
+  'This message is from a KNOWN, APPROVED Active Paw affiliate partner - NOT a cold enquiry and NOT a pitch to evaluate. Their partnership is already accepted; the facts say whether their trial discount code is running. NEVER decline their message or treat it as a marketing, SEO, or traffic pitch to refuse, even if it mentions promoting, driving traffic, or sales - promoting Active Paw is their role as our partner. Be warm, supportive and encouraging. If they ask a question you can answer from the facts you are given, answer it directly. If their latest message is only a thank-you or acknowledgement with no question, reply with a brief, warm acknowledgement and a little genuine encouragement about the partnership, then stop - do not manufacture a question to answer. Do NOT invent, promise, change, or agree to any NEW commission rate, discount, bonus, free product, exclusivity, quota, or terms; if they ask for any change to their arrangement, say warmly that you will pass it to the team to look at, without committing to anything.';
 
 // A non-registry agent (never classified into): the accepted-partner drafting
 // mode. Reuses draftReply's machinery (two-sided transcript, quality loop,
@@ -978,15 +1011,18 @@ const partnerSupportAgent: CategoryAgent = {
  * neutral buildAcceptedPartnerAck - never buildHoldingAck. */
 async function draftAcceptedPartnerReply(
   env: Env, store: TenantStore, cfg: TenantConfig, thread: ThreadRow,
-  got: { messages: MessageRow[] }, name: string | null, latestText: string, fetchImpl: typeof fetch, nowMs = Date.now()
+  got: { messages: MessageRow[] }, name: string | null, latestText: string, fetchImpl: typeof fetch,
+  partner: ApprovedPartner | null, nowMs = Date.now()
 ): Promise<string> {
   try {
     const llm = new LlmClient({ openrouter: env.OPENROUTER_API_KEY, openai: env.OPENAI_API_KEY }, fetchImpl);
-    const voucher = (await store.listAffiliateVouchers())
-      .find((v) => v.status === 'live' && v.contact_email === thread.contact_email.trim().toLowerCase());
-    const facts = voucher
+    const voucher = partner?.voucher;
+    const payment = ` Use this only if they write about being paid: ${COMMISSION_TIMING_SENTENCE} ${COMMISSION_PAYOUT_SENTENCE} A partner gives us their PayPal address by replying to their approval email or to this one. If their message gives it, the first sentence of the reply thanks them and says we have received their PayPal address, before anything else they asked: do not repeat the address, do not ask for it again, and never say that a payment has been made or is on its way. You cannot see what they have earned; their partner dashboard shows it.`;
+    const facts = (voucher && !partner.running
+      ? `This partner is already approved. Their trial discount code ${voucher.code} ended on ${voucherDateLabel(voucher.ends_at)}, so never say that it is live. Commission already earned with it is still paid in the usual way. A new code is for the team to decide: promise nothing.`
+      : voucher
       ? `This partner is already approved and onboarded. Their trial discount code ${voucher.code} gives their audience ${voucher.pct_off}% off at activepaw.co.uk and ${Date.parse(voucher.starts_at) > nowMs ? `goes live on ${voucherDateLabel(voucher.starts_at)}` : 'is live now'}; they earn ${voucher.commission_pct}% commission on tracked orders. These are their EXISTING terms - you may state them if asked, but never promise any change to them.`
-      : 'This partner is already approved and onboarded, with their trial discount code set up.';
+      : 'This partner is already approved and onboarded, with their trial discount code set up.') + payment;
     const draft = await draftReply(llm, store, cfg, {
       agent: partnerSupportAgent,
       grounding: { confident: true, facts, quotesFigure: false },
@@ -997,7 +1033,9 @@ async function draftAcceptedPartnerReply(
   } catch (e) {
     console.warn(`accepted-partner draft failed for ${thread.id}: ${(e as Error).message}`);
   }
-  return buildAcceptedPartnerAck(name);
+  return partner?.running === false || talksAboutPayment(latestText)
+    ? applyFooter(applySalutation(PARTNER_RECEIVED_BODY, name), 'partnership')
+    : buildAcceptedPartnerAck(name);
 }
 
 const ENUMS = {
@@ -1265,6 +1303,37 @@ export async function maybePartnershipDraft(
     if (opts.force || reading?.senderRole === 'customer') return null;
     if (isSellerThread(reading, latestNewText)) return draftFinalAnswer(SELLER_FINAL_ALERT);
     return handReplyOnce('Both replies on this point have gone out; reply by hand if anything is needed.');
+  }
+
+  // Draft for a partner we have approved: context-aware, never a decline. HITL.
+  async function draftForPartner(partner: ApprovedPartner | null): Promise<PartnershipResult> {
+    const body = await draftAcceptedPartnerReply(env, store, cfg, thread, got, name, latestNewText, _fetchImpl, partner);
+    // LLM body: no template variant to fall back to, so a repeat of an earlier
+    // reply is named in the hold reasons for the owner (it is HITL regardless).
+    const draftId = await store.insertDraft({
+      threadId: thread.id, bodyText: body, bodyHtml: renderReplyHtml(body),
+      confidence: null, quotesPriceOrder: false, holdReasons: repeatsPriorOutbound(body, prior) ? ['repeats_prior_reply'] : [],
+      model: 'partner-support', status: 'pending',
+    });
+    await maybeAlertOwner(env, cfg, thread.shop, thread,
+      'An approved partner replied - a context-aware draft is ready for your review.', 'affiliate', _fetchImpl);
+    return { draftId, send: false };
+  }
+
+  // An approved partner this thread has no record of, or whose code has ended
+  // (owner decision 2027-01-01: they reply to the approval email with their PayPal
+  // address). The approval email is sent outside the inbox, so the reply opens a
+  // new thread and every branch below took the sender for a stranger and invited
+  // them to apply. A shopping question that is not about their code goes to the general drafter, and a partner
+  // whose code has ended and who now sells a service is answered as a seller,
+  // unless either is about being paid. A running code on a thread with a record
+  // keeps its own branch further down.
+  const partner = await approvedPartner(store, thread.contact_email);
+  if (partner && (!applicant || !partner.running)) {
+    const payment = talksAboutPayment(openInboundTexts(got.messages).join('\n\n'));
+    const ownCode = /\b(?:codes?|vouchers?|affiliates?|partner(?:ship)?)\b/i.test(latestNewText);
+    if (reading?.senderRole === 'customer' && !payment && !ownCode) return null;
+    if (partner.running || payment || !isSellerThread(reading, latestNewText)) return draftForPartner(partner);
   }
 
   // A declined applicant (design 2026-11-19, 2a). This used to fall through to
@@ -1591,19 +1660,7 @@ export async function maybePartnershipDraft(
     // context-aware acknowledgement, not the stale "still reviewing the fit"
     // holding ack. draftAcceptedPartnerReply grounds on the real thread + their
     // own code and never declines. HITL. (`pool` is computed once, above.)
-    if (pool === 'live') {
-      const body = await draftAcceptedPartnerReply(env, store, cfg, thread, got, name, latestNewText, _fetchImpl);
-      // LLM body: no template variant to fall back to, so a repeat of an earlier
-      // reply is named in the hold reasons for the owner (it is HITL regardless).
-      const draftId = await store.insertDraft({
-        threadId: thread.id, bodyText: body, bodyHtml: renderReplyHtml(body),
-        confidence: null, quotesPriceOrder: false, holdReasons: repeatsPriorOutbound(body, prior) ? ['repeats_prior_reply'] : [],
-        model: 'partner-support', status: 'pending',
-      });
-      await maybeAlertOwner(env, cfg, thread.shop, thread,
-        'An approved partner replied - a context-aware draft is ready for your review.', 'affiliate', _fetchImpl);
-      return { draftId, send: false };
-    }
+    if (pool === 'live') return draftForPartner(partner);
     // Design 2026-11-19, 2b (the De Zimar audit): a SELLER who keeps writing
     // after two introductions gets the one friendly final answer. A seller is
     // what the thread reader says (marketer) or what the detectors find in

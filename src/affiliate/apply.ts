@@ -25,7 +25,7 @@ import { sendEmail } from '../email';
 import { sanitizeOutbound } from '../inbox/draft';
 import {
   PARTNERSHIP_FROM, PARTNERSHIP_ADDRESS, STANDARD_COMMISSION_PCT, TIER_MAX_PCT,
-  TRIAL_PCT_OFF_DEFAULT, COMMISSION_COMPUTATION_SENTENCE, COMMISSION_TIMING_SENTENCE, COMMISSION_TIERS_SENTENCE
+  TRIAL_PCT_OFF_DEFAULT, COMMISSION_COMPUTATION_SENTENCE, COMMISSION_TIMING_SENTENCE, COMMISSION_PAYOUT_SENTENCE, COMMISSION_TIERS_SENTENCE
 } from '../inbox/partnership';
 import { hmacHex } from '../retention';
 import {
@@ -781,7 +781,8 @@ ${liquidHero('Active Paw', 'Partner Program Terms', 'Plain-language terms with r
 </section>
 <section class="apaff-card">
 <h2>Getting paid</h2>
-<p>${escHtml(COMMISSION_TIMING_SENTENCE)} You can see what has cleared and what is still maturing any time in your partner dashboard. Questions about a payment? Email ${escHtml(PARTNERSHIP_ADDRESS)} or reply to any partner email.</p>
+<p>${escHtml(COMMISSION_TIMING_SENTENCE)} ${escHtml(COMMISSION_PAYOUT_SENTENCE)} Once you are approved, reply to your approval email with your PayPal address.</p>
+<p>You can see what has cleared and what is still maturing any time in your partner dashboard. Questions about a payment? Email ${escHtml(PARTNERSHIP_ADDRESS)} or reply to any partner email.</p>
 </section>
 <section class="apaff-card">
 <h2>Your data</h2>

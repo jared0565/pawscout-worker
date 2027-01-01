@@ -300,12 +300,15 @@ describe('prompts', () => {
     expect(partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'none', told: true } })).not.toMatch(/48 hours/);
   });
   // Owner 2027-01-01, asked how partners are paid: "PayPal for now".
-  it('whoever asks how partners are paid can be told PayPal, and nothing beyond that', () => {
+  it('whoever asks how partners are paid can be told PayPal, the fees and how to give us the address', () => {
     const policy = (data: any) => partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data });
     for (const p of [policy({ programme: 'full', told: true }), policy({ programme: 'full' })]) {
       expect(p).toMatch(/partners by PayPal/);
       expect(p).toMatch(/only if they ask how they are paid/i);
-      expect(p).toMatch(/PayPal details[^.]*cannot confirm/i);   // no process for this is written down
+      // Answered by the owner later the same day: fees, and how the address reaches us.
+      expect(p).toMatch(/PayPal fees are the partner's to pay/);
+      expect(p).toMatch(/once approved, by replying to their approval email/);
+      expect(p).toMatch(/application does not ask for it/);
       expect(p).not.toMatch(/not published/i);
     }
     expect(policy({ programme: 'none', told: true })).not.toMatch(/PayPal/);

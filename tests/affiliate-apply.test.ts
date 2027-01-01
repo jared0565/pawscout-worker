@@ -705,6 +705,13 @@ describe('renderTermsPage', () => {
     expect(html).toContain('15 times'); // ENABLED_CFG.selfServe.starterUsageLimit
   });
 
+  it('says how partners are paid: PayPal, who pays its fees, and how to give us the address', () => {
+    const html = renderTermsPage(ENABLED_CFG);
+    expect(html).toMatch(/pay commission by PayPal/);
+    expect(html).toMatch(/any PayPal fees are yours to pay/);
+    expect(html).toMatch(/Once you are approved, reply to your approval email with your PayPal address/);
+  });
+
   it('reads starterUsageLimit from the passed-in config, not a hardcoded default', () => {
     const custom: TenantConfig = { ...ENABLED_CFG, selfServe: { ...ENABLED_CFG.selfServe!, starterUsageLimit: 42 } };
     const html = renderTermsPage(custom);

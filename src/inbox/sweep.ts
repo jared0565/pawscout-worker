@@ -9,7 +9,7 @@ import { draftReply, renderReplyHtml, applyFooter, stripTrailingSignoff, sanitiz
 import { threadFilesFor, threadFilesOrNull, contactFilesFor } from './attachments';
 import { autoSendDecision, mentionsMoney, withExtraHolds } from './autosend';
 import { sendReply } from './send';
-import { maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, refusesProgramme, AFFILIATE_APPLY_URL } from './partnership';
+import { approvedPartner, talksAboutPayment, maybePartnershipDraft, detectPartnershipAsk, countProgrammeIntroductions, refusesProgramme, AFFILIATE_APPLY_URL } from './partnership';
 import { maybeAlertOwner } from './alert';
 import { proposeInvoice } from './propose-invoice';
 import { adminForShop } from './invoice-routes';
@@ -395,7 +395,11 @@ export async function composeDraftForThread(
     }
     // "No reply needed" only once we have replied: a first message always gets a draft.
     const weReplied = got.messages.some((m) => m.direction === 'outbound');
-    if (!opts.force && weReplied && !reading.replyNeeded) {
+    // A partner who sends their PayPal address asks nothing, but it must reach the
+    // owner and be confirmed (owner decision 2027-01-01), so it is never left quiet.
+    const partnerPayment = !reading.replyNeeded && talksAboutPayment(openInboundText(got.messages))
+      && (await approvedPartner(store, thread.contact_email)) !== null;
+    if (!opts.force && weReplied && !reading.replyNeeded && !partnerPayment) {
       await store.setThreadStatus(thread.id, 'awaiting_customer');
       return { noReply: true };
     }
@@ -404,7 +408,7 @@ export async function composeDraftForThread(
     // signal must agree that it asks nothing and offers nothing, and a customer, a
     // customer lane or a message with a file is always drafted. It waits in the
     // console, where Draft anyway still drafts.
-    if (!opts.force && !weReplied && !reading.replyNeeded && !reading.openAsks.length && !reading.offered
+    if (!opts.force && !weReplied && !reading.replyNeeded && !partnerPayment && !reading.openAsks.length && !reading.offered
         && reading.senderRole !== 'customer' && filesRead !== null && !files.length
         && !(PROTECTED_CATEGORIES as readonly string[]).includes(thread.primary_category ?? '')) {
       await store.setThreadStatus(thread.id, 'awaiting_customer');
