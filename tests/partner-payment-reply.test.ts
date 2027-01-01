@@ -10,7 +10,7 @@ import { TenantStore } from '../src/tenant-store';
 import { composeDraftForThread } from '../src/inbox/sweep';
 import { THREAD_READER_MARKER, type ThreadReading } from '../src/inbox/thread-read';
 import { ANSWER_CHECK_MARKER } from '../src/inbox/answer-check';
-import { AFFILIATE_APPLY_URL } from '../src/inbox/partnership';
+import { AFFILIATE_APPLY_URL, approvedPartner } from '../src/inbox/partnership';
 import { DEFAULT_INBOX } from '../src/inbox/types';
 import { ACTIVE_PAW_COLLECTION_MAP, DEFAULT_PRICING, DEFAULT_FLOORS, DEFAULT_LLM, DEFAULT_ADDONS, DEFAULT_FULFIL } from '../src/types';
 
@@ -104,6 +104,22 @@ describe('an approved partner who replies to the approval email', () => {
     expect(draft?.model).toBe('partner-support');
     expect(draft?.body_text).toMatch(/we have received it/i);
     expect(draft?.body_text).not.toMatch(/all set up|ready for your audience/i);
+  });
+});
+
+// Review of pull request 49: this runs for every partnership email, strangers
+// included, so it must not total up the shop's whole partner ledger.
+describe('looking up an approved partner', () => {
+  it('reads only their own codes, newest first, a running one before an ended one', async () => {
+    const s = new TenantStore(env.DB, 'pp-l.myshopify.com');
+    const code = async (email: string, c: string, ends: number) => s.createAffiliateVoucher({
+      partnerId: await s.upsertAffiliatePartner({ contactEmail: email, name: null }), code: c, pctOff: 5, commissionPct: 2, startsAt: at(-90), endsAt: at(ends) });
+    await code('p@x.com', 'OLD', -60); await code('p@x.com', 'NOW', 10); await code('other@x.com', 'OTHER', 10); await code('gone@x.com', 'GONE', -5);
+    s.listAffiliateVouchers = async () => { throw new Error('the whole ledger was read'); };
+    expect(await approvedPartner(s, ' P@X.com ')).toMatchObject({ running: true, voucher: { code: 'NOW', commission_pct: 2 } });
+    expect(await approvedPartner(s, 'gone@x.com')).toMatchObject({ running: false, voucher: { code: 'GONE' } });
+    expect(await approvedPartner(s, 'stranger@x.com')).toBeNull();
+    expect(await approvedPartner(new TenantStore(env.DB, 'another.myshopify.com'), 'p@x.com')).toBeNull();
   });
 });
 

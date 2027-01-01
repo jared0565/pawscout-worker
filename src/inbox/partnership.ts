@@ -4,7 +4,7 @@ import { threadFilesFor } from './attachments';
 import { stripQuotedReply } from './quote';
 import { outboundBodies, repeatsPriorOutbound, looksLikeCustomerMessage } from './repeat';
 import type { CategoryAgent, Grounding } from './agents/types';
-import type { AffiliateVoucherListRow, TenantStore } from '../tenant-store';
+import type { PartnerVoucherRow, TenantStore } from '../tenant-store';
 import { COMMISSION_CLEARANCE_DAYS, type Env, type TenantConfig } from '../types';
 import { LlmClient } from '../llm';
 import { resolveChain } from '../llm-resolve';
@@ -972,14 +972,13 @@ export function talksAboutPayment(text: string): boolean {
   return /\bpaypal\b|\bpaid\b|\bpay ?outs?\b|\bpayments?\b|\bcommissions?\b|\bbank (?:transfer|details|account)\b|[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(text);
 }
 
-export interface ApprovedPartner { voucher: AffiliateVoucherListRow; running: boolean }
+export interface ApprovedPartner { voucher: PartnerVoucherRow; running: boolean }
 
 /** Our partner, by their email address: someone we issued a code to and did not
  * revoke. `running` is false once the code has ended, which is when most of them
  * are paid: a code runs about 30 days and commission clears after about 45. */
 export async function approvedPartner(store: TenantStore, email: string, nowMs = Date.now()): Promise<ApprovedPartner | null> {
-  const mine = (await store.listAffiliateVouchers())
-    .filter((v) => v.status === 'live' && v.contact_email === email.trim().toLowerCase());
+  const mine = await store.partnerVouchers(email);
   const running = mine.find((v) => Date.parse(v.ends_at) > nowMs);
   const voucher = running ?? mine[0];
   return voucher ? { voucher, running: !!running } : null;
