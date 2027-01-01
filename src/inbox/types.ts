@@ -181,6 +181,8 @@ export interface MessageRow {
   from_addr: string; to_addr: string | null; subject: string | null;
   body_text: string | null; body_html: string | null; headers_json: string | null;
   received_at: string; created_at: string;
+  /** The DMARC result for from_addr; null for a contact-form post, whose address is only what was typed. */
+  dmarc?: string | null;
 }
 
 // --- Affiliate inbound gating (Phase 1) ---
