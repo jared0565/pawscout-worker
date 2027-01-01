@@ -156,6 +156,12 @@ describe('programmeLevel: when a reply may mention the affiliate programme', () 
     }
     expect(level('marketer', ['Can we discuss a redesign of your store?'], 'Can we discuss a redesign of your store?', true)).toBe('none');
   });
+  it('a question about the payment method is a question about the programme, once they have been told of it', () => {
+    for (const q of ['Do you pay by PayPal?', 'Is it PayPal or bank transfer?', 'What payment method do you use?']) {
+      expect(level('creator', [q], q, true), q).toBe('full');
+      expect(level('customer', [q], q, true), q).toBe('none');   // a shopper asking how to pay for an order
+    }
+  });
   it('a greeting or an ordinary customer question never gets it', () => {
     expect(level('unknown', [], 'Merry Christmas! We hope to build a great partnership with you in the coming year!')).toBe('none');
     expect(level('customer', ['Is the 10% code still valid?'], 'Is the 10% code still valid?')).toBe('none');
@@ -269,7 +275,7 @@ describe('prompts', () => {
   });
   it('the partnership policy reaches the prompt only when it is relevant', () => {
     const at = (programme?: string) => partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: programme ? { programme } : undefined });
-    expect(at('full')).toBe(PARTNERSHIP_STANCE);
+    expect(at('full')).toContain(PARTNERSHIP_STANCE); // 2027-01-01: plus how partners are paid
     expect(at()).toBe(PARTNERSHIP_STANCE); // unknown: as before
     expect(at('link')).toBe('');
     expect(at('none')).toMatch(/do not mention the affiliate programme/i);
@@ -289,10 +295,20 @@ describe('prompts', () => {
     // and the terms page was offered for a payout method it does not give.
     expect(told).toMatch(/does not state a minimum number of followers/i);
     expect(told).toMatch(/never say that there is no minimum/i);
-    expect(told).toMatch(/payment method[^.]*not published/i);
     expect(told).toMatch(/do not send them to the terms for/i);
-    expect(partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'full' } })).toBe(PARTNERSHIP_STANCE);
+    expect(partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'full' } })).toContain(PARTNERSHIP_STANCE);
     expect(partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data: { programme: 'none', told: true } })).not.toMatch(/48 hours/);
+  });
+  // Owner 2027-01-01, asked how partners are paid: "PayPal for now".
+  it('whoever asks how partners are paid can be told PayPal, and nothing beyond that', () => {
+    const policy = (data: any) => partnershipPolicyFor({ confident: true, facts: '', quotesFigure: false, data });
+    for (const p of [policy({ programme: 'full', told: true }), policy({ programme: 'full' })]) {
+      expect(p).toMatch(/partners by PayPal/);
+      expect(p).toMatch(/only if they ask how they are paid/i);
+      expect(p).toMatch(/PayPal details[^.]*cannot confirm/i);   // no process for this is written down
+      expect(p).not.toMatch(/not published/i);
+    }
+    expect(policy({ programme: 'none', told: true })).not.toMatch(/PayPal/);
   });
   // The facts are copied from published pages; if a page changes, this fails.
   it('every application fact is still what the application page and the terms say', async () => {

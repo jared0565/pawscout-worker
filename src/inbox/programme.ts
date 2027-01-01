@@ -22,7 +22,7 @@ export function asksAboutProgramme(text: string, customer = false): boolean {
 
 // A question about applying, the code or being paid, from someone we have already
 // told about the programme ("Do I need a website to apply?").
-const APPLYING = /\bappl(?:y|ying|ied|ications?)\b|\b(?:sign(?:ing)?[- ]?up|join(?:ing)?|enrol(?:l?ing)?)\b|\b(?:discount|partner|affiliate|referral|my|the) codes?\b|\bdashboard\b|\b(?:followers?|subscribers?|programmes?|programs?)\b|\b(?:get|be|are|am) (?:\w+ )?paid\b|\bpay ?outs?\b|\bthe form\b/i;
+const APPLYING = /\bappl(?:y|ying|ied|ications?)\b|\b(?:sign(?:ing)?[- ]?up|join(?:ing)?|enrol(?:l?ing)?)\b|\b(?:discount|partner|affiliate|referral|my|the) codes?\b|\bdashboard\b|\b(?:followers?|subscribers?|programmes?|programs?)\b|\b(?:get|be|are|am) (?:\w+ )?paid\b|\bpay ?outs?\b|\bthe form\b|\bpaypal\b|\bbank transfers?\b|\bpayment methods?\b/i;
 const OTHER_THAN_PROGRAMME = /\b(?:other than|besides|apart from|except|outside(?: of)?|without)\b[^?]{0,40}\b(?:affiliates?|referral|commissions?)\b/i;
 
 function questionsIn(text: string): string[] {
@@ -72,9 +72,15 @@ export function programmeLevel(opts: {
 
 const NO_PROGRAMME = 'Do not mention the affiliate programme, a partner code or commission in this reply: they did not ask about it, or we have already told them.';
 
+// Owner 2027-01-01, asked how partners are paid: "PayPal for now". No page says
+// it, and how a partner gives us their PayPal details is not written down anywhere.
+const PAYMENT_METHOD =
+  'For now we pay partners by PayPal, and by no other method; say this only if they ask how they are paid. '
+  + 'If they ask how to give us their PayPal details, or about PayPal fees, say that we cannot confirm that in this email. ';
+
 // For someone already told about the programme (owner go 2026-12-31): the facts to
-// answer from, not the introduction again. Every line is on the application page
-// or the terms page; tests/inbox-answer-first.test.ts holds them to that.
+// answer from, not the introduction again. Every line but the
+// payment method is on the application page or the terms page; tests/inbox-answer-first.test.ts holds them to that.
 // A function, not a constant: this file and partnership.ts load each other, so its
 // sentences may not exist yet while this file is being set up.
 const programmeFacts = (): string =>
@@ -85,7 +91,7 @@ const programmeFacts = (): string =>
   + 'Approved partners receive their own discount code and a results dashboard; nobody gets a code before that. '
   + `${COMMISSION_COMPUTATION_SENTENCE} ${COMMISSION_TIERS_SENTENCE} ${COMMISSION_TIMING_SENTENCE} `
   + 'Orders placed with their own name, email or address earn nothing. Coupon, deal and cashback sites cannot apply. '
-  + 'The payment method (PayPal, bank transfer or another) is not published. '
+  + PAYMENT_METHOD
   + 'If these facts do not answer a question, never guess: say plainly that we cannot confirm that in this email, and do not send them to the terms for it. '
   + `Only when they ask for the terms themselves, they are at ${AFFILIATE_APPLY_URL.replace(/apply$/, 'terms')}. `
   + 'The affiliate programme is the only partnership we run. Never agree a different rate, never offer store access, and do not book calls.';
@@ -97,7 +103,8 @@ export function partnershipPolicyFor(g: Grounding | null | undefined): string {
   if (level === 'none') return NO_PROGRAMME;
   // 'link': the service-offer rule in the shared scaffolding says all there is to say.
   if (level === 'link') return '';
-  return told && level === 'full' ? programmeFacts() : PARTNERSHIP_STANCE;
+  if (level !== 'full') return PARTNERSHIP_STANCE;
+  return told ? programmeFacts() : `${PARTNERSHIP_STANCE} ${PAYMENT_METHOD.trim()}`;
 }
 
 /** The level an agent carries from its context to its prompt. */
